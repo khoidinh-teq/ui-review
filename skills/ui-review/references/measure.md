@@ -22,6 +22,8 @@ To measure in the Chrome the user already has open: they turn on remote debuggin
 
 If `actual.png` shows the sign-in page although the user has signed in, stop and tell the caller: either the session has expired, or the root page `/` returns no content, so the session cannot be restored.
 
+If a frame fails with "The page redirected from ... to ...", stop and pass that message to the caller: the user has to sign in or reconnect the account themselves.
+
 Read `warnings` and `notes` before the findings. A width mismatch, a redirect, or fewer than about 70% of elements matched means the measurement is not usable yet: fix the cause and measure again instead of reporting a flood of differences.
 
 ## 2. Put the page in the frame's state

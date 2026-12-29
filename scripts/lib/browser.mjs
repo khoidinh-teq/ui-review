@@ -67,6 +67,10 @@ export function loginDone(root) {
   return { session: s, saved: true };
 }
 
+// Without the query string, which can hold ids or tokens.
+const place = (url, from) => { const u = new URL(url); return (u.origin === new URL(from).origin ? "" : u.origin) + (u.pathname.replace(/\/$/, "") || "/"); };
+const MOVED = "You may need to sign in again, or reconnect an account this page depends on.";
+
 /** One screen, one width, one state: open, act, measure, screenshot. */
 export function capture(root, o) {
   assertLocal(o.url);
@@ -84,7 +88,8 @@ export function capture(root, o) {
     fs.writeFileSync(tmp, fs.readFileSync(path.join(here, "mock-page.js"), "utf8").replace("__RULES__", () => JSON.stringify(o.mock)));
     launch.push("--init-script", tmp);
   }
-  const warnings = [];
+  const warnings = [], asked = place(o.url, o.url);
+  let opened = false;
   try {
     if (!o.attach) {
       ab(["--session", session], ["close"], { allowFail: true });
@@ -93,6 +98,7 @@ export function capture(root, o) {
     ab(flags, ["set", "viewport", String(o.width), String(o.height || 900), "1"]);
     ab(flags, ["set", "media", o.dark ? "dark" : "light", "reduced-motion"]);
     ab(flags, ["open", o.url]);
+    opened = true;
     // A tab in the background does not paint, so the page would stay blank: bring this one to the front.
     if (o.attach) {
       const id = ab(flags, ["tab", "list"])?.tabs?.find((t) => t.active)?.tabId;
@@ -113,9 +119,7 @@ export function capture(root, o) {
       .replace("__OPTIONS__", () => JSON.stringify({ root: o.root, matches: o.matches, column: o.column }));
     const dom = evaluate(flags, js);
     if (!dom || dom.error) throw new Error(dom?.error || "Could not measure the page");
-    const asked = new URL(o.url);
-    if (new URL(dom.url).pathname.replace(/\/$/, "") !== asked.pathname.replace(/\/$/, ""))
-      warnings.push(`The page redirected to ${dom.url}. You may need to sign in again.`);
+    if (place(dom.url, o.url) !== asked) warnings.push(`The page redirected from ${asked} to ${place(dom.url, o.url)}. ${MOVED}`);
     if (o.mock?.length && !dom.mockHits) warnings.push("No request matched the mock, so this state was NOT checked (the data may be fetched on the server).");
     if (dom.truncated) warnings.push("The page has too many elements, so only the first part was measured. Use --root.");
     if (dom.unmatchedSelectors.length) warnings.push(`Manual selectors no longer match for nodes: ${dom.unmatchedSelectors.join(", ")}`);
@@ -130,6 +134,12 @@ export function capture(root, o) {
     dom.warnings = warnings;
     writeJson(path.join(o.out, "dom.json"), dom);
     return { state: dom.state, elements: dom.nodes.length, problems: dom.problems, warnings, diff, out: o.out };
+  } catch (e) {
+    // A step or selector that fails after a redirect says nothing about the real cause, so name the redirect.
+    let now = null;
+    if (opened) try { now = place(evaluate(flags, "location.href"), o.url); } catch { /* keep the original error */ }
+    if (now && now !== asked) throw new Error(`The page redirected from ${asked} to ${now}, so it could not be measured. ${MOVED} (${e.message})`);
+    throw e;
   } finally {
     if (!o.attach) ab(["--session", session], ["close"], { allowFail: true });
     if (tmp) fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
