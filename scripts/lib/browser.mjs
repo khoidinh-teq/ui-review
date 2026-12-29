@@ -27,6 +27,11 @@ export function parseStep(step) {
 export function version() {
   try { return execFileSync("agent-browser", ["--version"], { encoding: "utf8" }).trim(); } catch { return null; }
 }
+/** Whether there is a Chrome that agent-browser can start. */
+export function hasChrome() {
+  const r = spawnSync("agent-browser", ["doctor", "--offline", "--quick", "--json"], { encoding: "utf8", timeout: 30000 });
+  try { return JSON.parse(r.stdout).checks.some((c) => c.id === "chrome.installed" && c.status !== "fail"); } catch { return false; }
+}
 export function sessionName(root) {
   return execFileSync("agent-browser", ["session", "id", "--scope", "worktree", "--prefix", "ui-review"], { cwd: root, encoding: "utf8" }).trim();
 }
