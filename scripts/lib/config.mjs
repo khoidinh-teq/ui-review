@@ -48,6 +48,18 @@ export function assertLocal(url) {
   return url;
 }
 
+const SECRET = /token|secret|passw|pwd|key|code|otp|pin|auth|session|sid|sig|nonce|ticket|mail|phone/i;
+const plainWord = (v) => /^[a-z]+([-_][a-z]+)*$/i.test(v) && v.length <= 20 || /^\d{1,4}$/.test(v);
+// Any letters and digits mixed at length, hex strings, and e-mail addresses.
+const looksLikeId = (v) => /\d{5,}|@/.test(v) || /^[\da-f-]{16,}$/i.test(v) || (v.length >= 16 && /\d/.test(v) && /[a-z]/i.test(v) && !/[-_.]/.test(v));
+/** Address to save in config.json, which may be committed: ids and secrets become <placeholders>. */
+export function savedUrl(url) {
+  const u = new URL(url), plain = (v) => { try { return decodeURIComponent(v); } catch { return v; } };
+  const pathname = u.pathname.split("/").map((v) => (looksLikeId(plain(v)) ? "<id>" : v)).join("/");
+  const query = [...u.searchParams].map(([k, v]) => `${encodeURIComponent(k)}=${!v || (!SECRET.test(k) && plainWord(v)) ? v : `<${k}>`}`);
+  return pathname + (query.length ? `?${query.join("&")}` : "");
+}
+
 const SKIP = /(^|\/)(node_modules|dist|build|out|coverage|vendor|\.next|\.nuxt|\.output|\.turbo|\.git|\.ui-review|storybook-static)(\/|$)/;
 export function listFiles(root) {
   const out = git(root, ["ls-files", "-co", "--exclude-standard"]);

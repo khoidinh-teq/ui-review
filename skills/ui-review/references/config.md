@@ -36,6 +36,8 @@ Commit this file to share it with your team. The `reports/` folder is already ig
 }
 ```
 
+Saved URLs have ids and secrets replaced with `<placeholders>`. A screen with a placeholder in its URL needs `--url` each time.
+
 Run `init` again to update the component list. Screens, approved differences, and selectors you added are kept.
 
 An approval applies only to the exact pair of values recorded. If the design or the component changes, the agent asks again.

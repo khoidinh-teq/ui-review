@@ -245,8 +245,68 @@ export function compare(designData, domData, config = {}, meta = {}) {
     units.set(`${ls}|${r.fontSize}`, Math.abs(d.box.w - natural - asPx) < Math.abs(d.box.w - natural - asPct) ? "px" : "%");
   }
   const spacingOf = (ls, size) => { const u = units.get(`${ls}|${size}`), pct = (ls / 100) * size; return !ls ? [0] : u === "px" ? [ls] : u === "%" ? [pct] : [ls, pct]; };
+  // Opacity multiplies down the tree on both sides, so only the outermost difference is reported.
+  const opacityOf = (i) => ancestors(design, i).reduce((a, k) => a * (design[k].raw.opacity ?? 1), 1);
+  const faded = new Set();
+  const underFaded = (d) => ancestors(design, d.i).some((i) => faded.has(i));
+  const near = (a, b) => Math.abs(a - b) <= 0.02;
+  const layered = (n) => (n.children || []).some((c) => c.opacity != null || c.fillOpacity != null || layered(c));
+  /** Reports a wrong opacity and returns both colors as they should be compared. */
+  const fade = (d, el, want, got) => {
+    const a = opacityOf(d.i), b = el.opacity ?? 1, times = (c, k) => c && [...c.slice(0, 3), c[3] * k];
+    if (near(a, b) || underFaded(d) || (d.kind === "icon" && layered(d.raw))) return [want, got];
+    // The same look may be built with a transparent color instead of opacity.
+    if (want && got?.[3] > 0 && near(want[3] * a, got[3] * b)) return [times(want, a), times(got, b)];
+    add(d, el, "Opacity", `${Math.round(a * 100)}%`, `${Math.round(b * 100)}%`);
+    faded.add(d.i);
+    return [want, got];
+  };
+  const covers = (a, b) => a.x <= b.x + 1 && a.y <= b.y + 1 && a.x + a.w >= b.x + b.w - 1 && a.y + a.h >= b.y + b.h - 1;
+  /** Color the design shows behind a node, or null when it is a picture or gradient. */
+  const designUnder = (d) => {
+    for (let i = d.i - 1; i >= 0; i--) {
+      const n = design[i];
+      if (n.kind === "text" || n.kind === "icon" || !(n.fill || n.complexFill || n.raw.hasImage) || !covers(n.box, d.box)) continue;
+      if (!n.fill) return null;
+      if (n.fill[3] >= 1) return n.fill;
+      const below = designUnder(n);
+      return below && over(n.fill, below);
+    }
+    return [255, 255, 255, 1];
+  };
+  const boxed = new Set([...m].filter(([i]) => design[i].kind !== "text").map(([, x]) => x.el.i));
+  /** The design draws nothing here, but the page may paint a background. */
+  const extraBackground = (d, el) => {
+    if (d.i === 0 || d.raw.hasImage || (d.kind === "text" && boxed.has(el.i))) return;
+    // A layer inside may play the part of the background.
+    const inner = design.filter((x) => x.i !== d.i && x.kind !== "text" && ancestors(design, x.i).includes(d.i) && Math.abs(x.box.w - el.box.w) <= 8 && Math.abs(x.box.h - el.box.h) <= 8);
+    if (el.bgImage) { if (d.kind !== "text" && !inner.some((x) => x.complexFill || x.raw.hasImage) && designUnder(d)) add(d, el, "Background color", "none", "image or gradient", { severity: "high" }); return; }
+    if (!(el.bg?.[3] > 0) || inner.some((x) => x.complexFill || x.raw.hasImage || (x.fill && sameColor(x.fill, el.bg)))) return;
+    const want = designUnder(d), got = over(el.bg, el.p >= 0 ? bgUnder(el.p) : [255, 255, 255, 1]);
+    if (want && !sameColor(want, got)) add(d, el, "Background color", "none", toHex(el.bg), { severity: "high" });
+  };
+  const partOfText = new Set();
+  /** Text with several styles: each run is compared with the element that draws it. */
+  const segments = (d, el) => {
+    const inside = dom.filter((n) => n.text && n.font && ancestors(dom, n.i).includes(el.i));
+    for (const [k, g] of d.raw.segments.entries()) {
+      const want = key(g.characters);
+      if (!want) continue;
+      const hit = inside.find((n) => n.i !== el.i && !partOfText.has(n.i) && key(n.text) === want) || (key(el.text).includes(want) ? el : null);
+      if (!hit) { notes.push(`"${norm(g.characters).slice(0, 40)}" in "${d.path}" has its own style but was not found on the page, so its style was not checked.`); continue; }
+      if (hit !== el) partOfText.add(hit.i);
+      const f = hit.font, of = `of "${norm(g.characters).slice(0, 30)}"`, x = { other: `run${k}` };
+      if (g.fontFamily && compact(g.fontFamily) !== familyOf(f.family)) add(d, hit, `Font ${of}`, g.fontFamily, f.family, { ...x, severity: "high" });
+      if (g.fontWeight && weightOf(g.fontWeight) !== f.weight) add(d, hit, `Font weight ${of}`, String(weightOf(g.fontWeight)), String(f.weight), x);
+      if (g.fontSize && Math.abs(g.fontSize - f.size) > 0.1) add(d, hit, `Font size ${of}`, px(g.fontSize), px(f.size), x);
+      // The bridge gives no opacity for a run, so a transparent color is accepted if its base color or its look is right.
+      const ink = g.fill && parseColor(g.fill);
+      if (ink && !f.clipText && !sameColor(ink, [...f.color.slice(0, 3), 1]) && !sameColor(ink, over(f.color, bgUnder(hit.i)))) add(d, hit, `Text color ${of}`, toHex(ink), toHex(f.color), { ...x, severity: "high" });
+    }
+  };
   const best = (values, want) => values.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a));
 
+  let shadowSeen = false;
   for (const d of design) {
     const hit = m.get(d.i);
     if (!hit) continue;
@@ -255,6 +315,7 @@ export function compare(designData, domData, config = {}, meta = {}) {
       const f = el.font;
       if (hit.via === "position") add(d, el, "Text content", d.text.slice(0, 120), el.text.slice(0, 120), { category: "content", severity: "low", note: "Matched by position. This may just be sample data." });
       else if (norm(el.text) !== d.text) add(d, el, "Letter case", d.text.slice(0, 120), el.text.slice(0, 120), { severity: "low" });
+      extraBackground(d, el);
       if (!f) continue;
       const mixed = r.mixedStyles || {};
       if (r.fontFamily && !mixed.font) {
@@ -266,17 +327,27 @@ export function compare(designData, domData, config = {}, meta = {}) {
       if (r.fontSize && !mixed.fontSize && Math.abs(r.fontSize - f.size) > 0.1) add(d, el, "Font size", px(r.fontSize), px(f.size), { severity: Math.abs(r.fontSize - f.size) > 2 ? "high" : "medium" });
       const lh = typeof r.lineHeight === "number" ? r.lineHeight : /%$/.test(r.lineHeight || "") ? (parseFloat(r.lineHeight) / 100) * r.fontSize : null;
       if (lh && f.lineHeight && Math.abs(lh - f.lineHeight) > 0.6) add(d, el, "Line height", px(lh), px(f.lineHeight), { delta: f.lineHeight - lh });
+      else if (lh && !f.lineHeight && (f.normal || el.textBox)) {
+        // "normal" depends on the font. The glyph box and the content box both estimate it.
+        const real = best(f.normal || [el.textBox.h / (el.lines || 1)], lh);
+        if (Math.abs(real - lh) > 1) add(d, el, "Line height", px(lh), `normal (about ${px(real)})`, { delta: real - lh });
+      }
       const ls = r.letterSpacing || 0, want = !mixed.letterSpacing && r.fontSize ? spacingOf(ls, r.fontSize) : null;
       if (want && !want.some((v) => Math.abs(v - (f.spacing || 0)) <= 0.02))
         add(d, el, "Letter spacing", want.length > 1 ? `${px(want[0])} or ${px(want[1])} (Figma does not say px or %)` : px(want[0]), px(f.spacing || 0), { severity: "low", delta: want.length > 1 ? undefined : (f.spacing || 0) - want[0] });
       const ink = r.fill && parseColor(r.fill);
       if (ink && !r.segments && !r.fills && !f.clipText) {
-        const got = [...f.color.slice(0, 3), f.color[3] * (el.opacity ?? 1)];
-        const alpha = ancestors(design, d.i).reduce((a, i) => a * (design[i].raw.opacity ?? 1), 1);
-        ink[3] = alpha;
+        // A wrong opacity on the block around the text is already reported there.
+        const own = underFaded(d), got = [...f.color.slice(0, 3), f.color[3] * (own ? 1 : el.opacity ?? 1)];
+        ink[3] = (r.fillOpacity ?? 1) * (own ? 1 : opacityOf(d.i));
         if (!looksSame(ink, got, bgUnder(el.i))) add(d, el, "Text color", toHex(ink), toHex(got), { severity: "high" });
       }
-      if (r.textDecoration === "UNDERLINE" && !/underline/.test(f.decoration)) add(d, el, "Underline", "yes", "no", { severity: "low" });
+      else if (!ink && !r.segments && !r.fills) notes.push(`The text color of "${d.path}" could not be read from Figma (it may use several colors), so it was not checked.`);
+      if (r.segments) segments(d, el);
+      for (const [label, name, re] of [["Underline", "UNDERLINE", /underline/], ["Strikethrough", "STRIKETHROUGH", /line-through/]]) {
+        const want = r.textDecoration === name, got = re.test(f.decoration || "");
+        if (want !== got) add(d, el, label, want ? "yes" : "no", got ? "yes" : "no", { severity: "low" });
+      }
       if (el.lines && r.fontSize && hit.via === "text") {
         const lines = Math.max(1, Math.round(d.box.h / (lh || r.fontSize * 1.21)));
         if (lines !== el.lines && /WIDTH_AND_HEIGHT|HEIGHT/.test(r.textAutoResize || "HEIGHT")) add(d, el, "Text lines", String(lines), String(el.lines));
@@ -293,22 +364,29 @@ export function compare(designData, domData, config = {}, meta = {}) {
       if (Math.abs(delta) > tol + 0.01) add(d, el, label, px(d.box[k]), px(el.box[k]), { delta });
     }
     if (d.kind === "icon") {
-      const paint = d.fill || d.stroke;
-      if (paint && el.paint?.[3] > 0 && !sameColor(paint, el.paint)) add(d, el, "Icon color", toHex(paint), toHex(el.paint));
+      const [paint, got] = fade(d, el, d.fill || d.stroke, el.paint);
+      if (paint && got?.[3] > 0 && !sameColor(paint, got)) add(d, el, "Icon color", toHex(paint), toHex(got));
       continue;
     }
-    if (d.kind === "image") { cornerCheck(d, el); continue; }
+    if (d.kind === "image") { fade(d, el); cornerCheck(d, el); continue; }
+    const [fill, bg] = d.visual ? fade(d, el, d.fill, el.bg) : [d.fill, el.bg];
     if (d.fill) {
-      const got = el.bg[3] > 0 ? el.bg : bgUnder(el.i);
+      const got = bg[3] > 0 ? bg : bgUnder(el.i);
       const under = el.p >= 0 ? bgUnder(el.p) : [255, 255, 255, 1];
-      if (!el.bgImage && !looksSame(d.fill, got, under)) add(d, el, "Background color", toHex(d.fill), toHex(got), { severity: "high" });
+      if (!el.bgImage && !looksSame(fill, got, under)) add(d, el, "Background color", toHex(fill), toHex(got), { severity: "high" });
       else if (el.bgImage) add(d, el, "Background color", toHex(d.fill), "image or gradient");
     } else if (d.complexFill) notes.push(`"${d.path}" uses a gradient or several fills and needs a visual check (${el.sel}).`);
+    else extraBackground(d, el);
     if (d.stroke) {
-      const width = r.strokeWeight || 1;
+      const width = r.strokeWeight;
       const ring = el.shadows?.find((s) => !s.x && !s.y && !s.blur && s.spread);
-      const got = el.border ? Math.max(...el.border) : ring ? ring.spread : 0;
-      if (Math.abs(width - got) > 0.3) add(d, el, "Border width", px(width), px(got));
+      const sides = el.border || Array(4).fill(ring ? ring.spread : 0);
+      const show = (v) => (new Set(v).size === 1 ? px(v[0]) : `${v.map(px).join(" ")} (top right bottom left)`);
+      if (width == null) {
+        // The bridge gives no width when the sides differ.
+        if (!sides.some(Boolean)) add(d, el, "Border width", "a border", px(0));
+        else notes.push(`The border width of "${d.path}" differs per side in Figma and could not be read, so it was not checked (${el.sel}).`);
+      } else if (r.type === "LINE" ? Math.abs(width - Math.max(...sides)) > 0.3 : sides.some((v) => Math.abs(width - v) > 0.3)) add(d, el, "Border width", px(width), show(sides));
       const c = el.border ? el.borderColor : ring?.color;
       if (c && !looksSame(d.stroke, c, bgUnder(el.i))) add(d, el, "Border color", toHex(d.stroke), toHex(c));
     } else if (el.border && !r.strokes && d.visual) add(d, el, "Border width", "no border", px(Math.max(...el.border)));
@@ -317,12 +395,20 @@ export function compare(designData, domData, config = {}, meta = {}) {
     const got = (el.shadows || []).filter((s) => s.x || s.y || s.blur);
     if (shadows.length !== got.length) add(d, el, "Shadow", shadows.length ? `${shadows.length} layer(s)` : "none", got.length ? `${got.length} layer(s)` : "none");
     else if (shadows.length) {
-      const f = (s) => s.map((x) => x.join(" ")).sort().join(" | ");
-      const a = f(shadows.map((e) => [e.offset?.x || 0, e.offset?.y || 0, e.radius || 0, e.spread || 0])), b = f(got.map((s) => [s.x, s.y, s.blur, s.spread]));
+      const f = (s) => s.map((x) => x.filter((v) => v !== "").join(" ")).sort().join(" | ");
+      const a = f(shadows.map((e) => [e.offset?.x || 0, e.offset?.y || 0, e.radius || 0, e.spread || 0, /INNER/.test(e.type) ? "inset" : ""])), b = f(got.map((s) => [s.x, s.y, s.blur, s.spread, s.inset ? "inset" : ""]));
       if (a !== b) add(d, el, "Shadow", a, b, { severity: "low", note: "x y blur spread" });
+      else {
+        // The bridge drops the opacity of a shadow, so only its base color can be compared.
+        const by = (x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0), hex = (c) => c && toHex([...c.slice(0, 3), 1]);
+        const want = shadows.map((e) => ({ k: [e.offset?.x || 0, e.offset?.y || 0, e.radius || 0, e.spread || 0].join(" "), c: parseColor(e.color) })).sort(by), have = got.map((s) => ({ k: [s.x, s.y, s.blur, s.spread].join(" "), c: s.color })).sort(by);
+        if (want.some((x, i) => x.c && have[i].c && !sameColor([...x.c.slice(0, 3), 1], [...have[i].c.slice(0, 3), 1]))) add(d, el, "Shadow color", want.map((x) => hex(x.c)).join(" | "), have.map((x) => toHex(x.c)).join(" | "));
+        shadowSeen = true;
+      }
     }
     spacing(d, el);
   }
+  if (shadowSeen) notes.push("Shadow opacity was not checked: the Figma bridge does not provide it. Compare the shadows in the screenshots.");
 
   function cornerCheck(d, el) {
     const c = d.raw.cornerRadius;
@@ -342,19 +428,44 @@ export function compare(designData, domData, config = {}, meta = {}) {
     const [ax, len, cx, clen] = horizontal ? ["x", "w", "y", "h"] : ["y", "h", "x", "w"];
     const slack = (...ks) => (ks.some((k) => k.kind === "box" && !k.visual) ? 1 : 0); // rounding of nested wrappers
     if (layout && !layout.wrap && layout.mode !== "GRID") {
+      const before = findings.length;
       for (let i = 1; i < kids.length; i++) {
         const a = kids[i - 1], b = kids[i];
         if (!m.has(a.i) || !m.has(b.i)) continue;
         const da = dBox(a)[0], db = dBox(b)[0];
         const direct = !slack(a, b) && layout.align !== "SPACE_BETWEEN";
         const want = direct ? layout.itemSpacing : db[ax] - (da[ax] + da[len]);
-        if (layout.align === "SPACE_BETWEEN") continue;
+        if (layout.align === "SPACE_BETWEEN") continue; // see evenGaps
         // Fixed-width text: the free space after the glyphs is not a gap.
         if (horizontal && a.kind === "text" && !/WIDTH/.test(a.raw.textAutoResize || "")) continue;
         const got = best(eBox(a).flatMap((p) => eBox(b).map((q) => q[ax] - (p[ax] + p[len]))), want);
         if (Math.abs(got - want) > tol + slack(a, b) + 0.05)
           add(b, m.get(b.i).el, `Gap to "${a.name}"`, px(want), px(got), { delta: got - want, other: a.id, ...blame(a, b, el) });
       }
+      const fixedText = horizontal && kids.some((k) => k.kind === "text" && !/WIDTH/.test(k.raw.textAutoResize || ""));
+      if (ok.length === kids.length && kids.length > 2 && !fixedText) {
+        if (layout.align === "SPACE_BETWEEN") evenGaps(); else if (findings.length === before) total();
+      }
+    }
+    /** The gaps depend on the content, but they must be as even as in the design. */
+    function evenGaps() {
+      const list = (f) => kids.slice(1).map((k, i) => { const p = f(kids[i])[0], q = f(k)[0]; return q[ax] - (p[ax] + p[len]); });
+      const mean = (v) => v.reduce((x, y) => x + y, 0) / v.length;
+      const a = list(dBox), b = list(eBox), ma = mean(a), mb = mean(b);
+      const i = b.findIndex((g, k) => Math.abs(g - mb - (a[k] - ma)) > tol + slack(kids[k], kids[k + 1]) + 1);
+      if (i < 0) return;
+      const want = mb + a[i] - ma;
+      add(kids[i + 1], m.get(kids[i + 1].i).el, `Gap to "${kids[i].name}"`, px(want), px(b[i]), { delta: b[i] - want, other: kids[i].id, note: "The items should be evenly spaced.", ...blame(kids[i], kids[i + 1], el) });
+    }
+    /** Errors too small to report one by one can still add up along a list. */
+    function total() {
+      const a = kids[0], b = kids.at(-1), start = (f, k) => f(k)[0][ax];
+      let want = start(dBox, b) - start(dBox, a), got = start(eBox, b) - start(eBox, a);
+      if (horizontal) { // text widths differ slightly between renderers, so only the gaps are added up
+        const sum = (f) => kids.slice(1).reduce((t, k, i) => t + f(k)[0][ax] - f(kids[i])[0][ax] - f(kids[i])[0][len], 0);
+        want = kids.some((k) => slack(k)) ? sum(dBox) : layout.itemSpacing * (kids.length - 1); got = sum(eBox);
+      } else if (kids.slice(0, -1).some((k) => Math.abs(dBox(k)[0][len] - eBox(k)[0][len]) > tol + slack(k) + 0.05)) return; // a different height explains it
+      if (Math.abs(got - want) > tol + 1.05) add(b, m.get(b.i).el, `Total offset from "${a.name}"`, px(want), px(got), { delta: got - want, other: a.id, note: `Each step is within ${tol}px, but the differences add up over ${kids.length} items.`, ...blame(a, b, el) });
     }
     if (d.i !== 0 && !d.visual) return;
     const first = ok[0] === kids[0] ? kids[0] : null, last = ok.at(-1) === kids.at(-1) ? kids.at(-1) : null;
@@ -401,16 +512,24 @@ export function compare(designData, domData, config = {}, meta = {}) {
       { severity: strong ? "high" : "medium", note: "Check the screenshots before concluding: it may just not have been matched." });
   }
   const seen = new Set([...m.values()].map((x) => x.el.i));
-  const extras = dom.filter((n) => n.text && !seen.has(n.i)).map((n) => ({ text: n.text.slice(0, 80), selector: n.sel }));
+  const extras = dom.filter((n) => n.text && !seen.has(n.i) && !partOfText.has(n.i)).map((n) => ({ text: n.text.slice(0, 80), selector: n.sel }));
+  // An icon may be matched through its wrapper or a part of it, so neither side of a match counts as extra.
+  const drawn = new Set([...m].filter(([i]) => ["icon", "image", "shape"].includes(design[i].kind)).map(([, x]) => x.el.i));
+  const holdsMatch = new Set([...seen].flatMap((i) => ancestors(dom, i)));
+  const pictures = dom.filter((n) => n.media && !n.text && !holdsMatch.has(n.i) && !ancestors(dom, n.i).slice(1).some((i) => drawn.has(i) || dom[i].media));
   const visible = design.filter((d) => d.kind === "text" || d.visual || d.kind === "icon" || d.kind === "image");
   for (const x of extras.slice(0, 10)) {
     const el = dom.find((n) => n.sel === x.selector);
     findings.push({ id: crypto.createHash("sha1").update([meta.screen, meta.state, x.selector, "extra"].join("|")).digest("hex").slice(0, 8), category: "content", severity: "low", property: "Extra element", design: "none", actual: `Text "${x.text}"`, delta: null, node: { name: x.text.slice(0, 30) }, element: { selector: x.selector, box: el?.box, source: el?.source, owners: el?.owners?.slice(0, 4) }, note: "On the page but not in the design. The page may just have more data than the sample." });
   }
+  for (const n of pictures.slice(0, 10))
+    findings.push({ id: crypto.createHash("sha1").update([meta.screen, meta.state, n.sel, "extra"].join("|")).digest("hex").slice(0, 8), category: "content", severity: "low", property: "Extra element", design: "none", actual: `Icon or image ${Math.round(n.box.w)}×${Math.round(n.box.h)}`, delta: null, node: { name: n.tag }, element: { selector: n.sel, box: n.box, source: n.source, owners: n.owners?.slice(0, 4) }, note: "On the page but not matched to the design. Check the screenshots." });
+  if (pictures.length > 10) notes.push(`The page has ${pictures.length} icons or images that are not in the design; the table lists only the first 10.`);
   if (extras.length > 10) notes.push(`The page has ${extras.length} pieces of text that are not in the design; the table lists only the first 10.`);
   const rank = { high: 0, medium: 1, low: 2 };
   findings.sort((a, b) => rank[a.severity] - rank[b.severity]);
   const count = (c) => findings.filter((f) => f.category === c).length;
+  if (domData.pseudoSkipped) notes.push(`${domData.pseudoSkipped} ::before/::after decoration(s) could not be measured. Check them in the screenshots.`);
   return {
     ...meta, frame: { id: designData.tree.id, name: designData.tree.name }, passes: 1, viewport: domData.viewport, url: domData.url,
     summary: { bug: count("bug"), confirm: count("confirm"), content: count("content"), approved: count("approved"), matched: visible.filter((d) => m.has(d.i)).length, total: visible.length },
