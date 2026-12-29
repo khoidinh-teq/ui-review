@@ -33,6 +33,7 @@ Read `warnings` and `notes` before the findings. A width mismatch, a redirect, o
 | Hover, focus | `--step "hover <sel>"`, `--step "focus <sel>"` |
 | Active | `--step "hover <sel>" --step "mouse down"` |
 | Modal, dropdown | `--step "click <sel>" --step "wait <sel>"` |
+| Typed text | `--step "fill <sel> <text>"`; if the selector contains spaces, `--step '["fill", "<sel>", "<text>"]'` |
 | Disabled | Find an element that is already disabled, or leave a required field empty |
 | Loading, error, empty | `--mock file.json` with `[{"match":"/api/orders","mode":"loading"}]`; modes are `loading`, `error`, `empty`, and `body` |
 | Long text | `--stretch "<sel>"` |

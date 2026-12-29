@@ -227,6 +227,14 @@
               if (!lh) n.font.normal = [r2(h / lines.length), ...(cs.display !== "inline" && !el.children.length ? [r2((rect.height - pt - pb) / lines.length)] : [])];
             }
           }
+          else if (el.localName !== "textarea") {
+            // A field has no text range, so work out where its text is drawn.
+            ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+            const at = (s) => parseFloat(cs[`padding${s}`]) + parseFloat(cs[`border${s}Width`]);
+            const room = rect.width - at("Left") - at("Right"), w = Math.min(room, ctx.measureText(text).width + (px(cs.letterSpacing) || 0) * text.length), h = lh || parseFloat(cs.fontSize) * 1.2;
+            const free = room - w, x = /right|end/.test(cs.textAlign) ? free : cs.textAlign === "center" ? free / 2 : 0;
+            n.textBox = { x: r2(rect.left + at("Left") + x + sx), y: r2(rect.top + at("Top") + (rect.height - at("Top") - at("Bottom") - h) / 2 + sy), w: r2(w), h: r2(h) };
+          }
           const clipX = el.scrollWidth - el.clientWidth > 1 && cs.overflowX !== "visible" && !/auto|scroll/.test(cs.overflowX);
           const clipY = el.scrollHeight - el.clientHeight > 2 && /hidden|clip/.test(cs.overflowY);
           if (!isField && (clipX || clipY) && cs.textOverflow !== "ellipsis" && cs.webkitLineClamp === "none")

@@ -92,6 +92,53 @@ clean("icon in the design", { kids: [hello(), icon], els: [helloEl(), svg()] });
 clean("svg inside the matched icon element", { kids: [hello(), icon], els: [helloEl(), svg({ tag: "i", sel: "i" }), svg({ i: 4, p: 3 })] });
 finds("faded icon", "Opacity", { kids: [hello(), icon], els: [helloEl(), svg({ opacity: 0.4 })] });
 
+// Found on a real screen
+const under = (o) => [{ id: "9:0", name: "old", type: "FRAME", x: 0, y: 0, width: 360, height: 50, fill: "#ffffff", children: [text("9:1", "Old title", 10, 10, 60)] }, { id: "9:2", name: "current", type: "FRAME", x: 0, y: 0, width: 360, height: 50, fill: "#ffffff", children: [hello()], ...o }];
+const header = [{ i: 2, p: 1, tag: "div", sel: "header", box: { x: 20, y: 20, w: 360, h: 50 }, bg: [255, 255, 255, 1] }, { ...p(3, "Hello", 16, 16, 40), p: 2 }];
+clean("layers under an opaque layer cannot be seen", { kids: under(), els: header });
+test("finds: layers under a transparent layer can be seen", () => assert.ok(run({ kids: under({ fillOpacity: 0.5 }), els: header }).findings.some((f) => /Old title/.test(f.design))));
+test("covered layers are counted in the notes", () => assert.match(run({ kids: under() }).notes.join(), /^2 design layer/));
+test("a border width given as mixed is noted", () => assert.match(run({ card: { stroke: "#dddddd", strokeWeight: "mixed" }, el: { border: [0, 0, 1, 0], borderColor: grey } }).notes.join(), /border width/i));
+clean("1.5px border, which the browser measures as 1px", { card: { stroke: "#dddddd", strokeWeight: 1.5 }, el: { border: [1, 1, 1, 1], borderColor: grey } });
+finds("1.5px border that is missing", "Border width", { card: { stroke: "#dddddd", strokeWeight: 1.5 } });
+const dot = (radius) => ({ kids: [hello(), { id: "1:7", name: "dot", type: "ELLIPSE", x: 200, y: 16, width: 14, height: 14, fill: "#ff0000" }], els: [helloEl(), { i: 3, p: 1, tag: "span", sel: "dot", box: { x: 220, y: 36, w: 14, h: 14 }, bg: [255, 0, 0, 1], radius }] });
+clean("ellipse drawn with a radius", dot([7, 7, 7, 7]));
+finds("ellipse drawn as a square", "Corner radius", dot(undefined));
+const two = { fills: [{ type: "SOLID", visible: true, color: "#aeaeb2" }, { type: "SOLID", visible: true, color: "#000000", opacity: 0.2 }], fill: "#aeaeb2" };
+clean("text with two solid fills", { kids: [hello(two)], els: [helloEl({ font: { color: [139, 139, 142, 1] } })] });
+finds("wrong color where the design has two solid fills", "Text color", { kids: [hello(two)], els: [helloEl({ font: { color: [174, 174, 178, 1] } })] });
+clean("color of a shared style wins over the outdated layer color", { kids: [hello({ fill: "#1d2225", fillStyleColor: "#3a3a3c" })], els: [helloEl({ font: { color: [58, 58, 60, 1] } })] });
+finds("outdated layer color used in the code", "Text color", { kids: [hello({ fill: "#1d2225", fillStyleColor: "#3a3a3c" })], els: [helloEl({ font: { color: [29, 34, 37, 1] } })] });
+clean("button inside an invisible wrapper, with a footer around it in the code", {
+  kids: [{ id: "4:0", name: "wrapper", type: "FRAME", x: 16, y: 30, width: 200, height: 56, children: [{ id: "4:1", name: "button", type: "FRAME", x: 0, y: 0, width: 200, height: 56, fill: "#1d1d1d", cornerRadius: 24, children: [text("4:2", "Save", 80, 16, 40, { fill: "#ffffff" })] }] }],
+  els: [{ i: 2, p: 1, tag: "div", sel: "footer", box: { x: 20, y: 40, w: 360, h: 70 }, bg: [255, 255, 255, 1] }, { ...p(3, "Save", 16, 30, 200, { font: { color: [255, 255, 255, 1] } }), p: 2, box: { x: 36, y: 50, w: 200, h: 56 }, textBox: { x: 116, y: 66, w: 40, h: 24 }, bg: [29, 29, 29, 1], radius: [24, 24, 24, 24] }],
+});
+const padded = { id: "1:5", name: "close", type: "INSTANCE", isIcon: true, x: 280, y: 16, width: 34, height: 34, children: [{ id: "1:6", name: "x", type: "FRAME", x: 5, y: 5, width: 24, height: 24 }] };
+const close = (size) => ({ kids: [hello(), padded], els: [helloEl(), { i: 3, p: 1, tag: "div", sel: "close", box: { x: 300, y: 36, w: 34, h: 34 }, bg: [0, 0, 0, 0] }, { i: 4, p: 3, tag: "img", sel: "img", media: true, bg: [0, 0, 0, 0], box: { x: 317 - size / 2, y: 53 - size / 2, w: size, h: size } }] });
+clean("icon whose padding is on a wrapper in the code", close(24));
+test("finds: icon too small inside a wrapper of the right size", () => assert.ok(props(close(16)).includes("Width")));
+clean("unmatched layer that cannot be seen", { kids: [hello(), { id: "1:9", name: "white", type: "RECTANGLE", x: 200, y: 60, width: 100, height: 20, fill: "#ffffff" }] });
+test("a thin line made of layers is left to the screenshots", () => {
+  const c = run({ kids: [hello(), { id: "1:9", name: "Divider", type: "INSTANCE", x: 0, y: 60, width: 360, height: 1, fill: "#ffffff", children: [{ id: "1:10", name: "line", type: "VECTOR", x: 0, y: 1, width: 360, height: 1, fill: "#000000" }] }], els: [helloEl(), { i: 3, p: 1, tag: "::after", sel: "line", box: { x: 20, y: 80, w: 360, h: 1 }, bg: [0, 0, 0, 0.2] }] });
+  assert.deepEqual(c.findings, []);
+  assert.match(c.notes.join(), /thin line/);
+});
+
+const field = { ...p(2, "Hello", 16, 16, 300), tag: "input", bg: [240, 240, 240, 1], box: { x: 36, y: 36, w: 300, h: 36 }, textBox: { x: 52, y: 42, w: 40, h: 24 } };
+clean("clear button next to an input, text behind unmatched wrappers", {
+  kids: [{ id: "5:0", name: "field", type: "FRAME", x: 16, y: 16, width: 300, height: 36, fill: "#f0f0f0", layout: { mode: "HORIZONTAL", itemSpacing: 10, align: "MIN", crossAlign: "CENTER", primarySizing: "FIXED", counterSizing: "FIXED" }, children: [
+    { id: "5:1", name: "a", type: "FRAME", x: 16, y: 6, width: 200, height: 24, children: [{ id: "5:2", name: "b", type: "FRAME", x: 0, y: 0, width: 40, height: 24, children: [text("5:3", "Hello", 0, 0, 40)] }] },
+    { id: "5:4", name: "clear", type: "ELLIPSE", x: 272, y: 8, width: 20, height: 20, fill: "#888888", layoutPositioning: "ABSOLUTE" }] }],
+  els: [field, { i: 3, p: 1, tag: "button", sel: "clear", box: { x: 308, y: 44, w: 20, h: 20 }, bg: [136, 136, 136, 1], radius: [10, 10, 10, 10] }],
+});
+finds("wrong background where the design layer is white on white", "Background color", { el: { bg: [250, 240, 240, 1] } });
+
+test("a text that only appears far down the page is not taken for the first row", () => {
+  const names = ["First", "B", "C", "D", "E"];
+  const c = run({ h: 300, kids: names.map((s, k) => text(`6:${k}`, s, 16, 16 + k * 40, 60)), els: ["Other", "B", "C", "D", "E", "First"].map((s, k) => p(2 + k, s, 16, 16 + k * 40, 60)) });
+  assert.deepEqual(c.findings.map((f) => [f.property, f.actual]), [["Text content", "Other"], ["Extra element", 'Text "First"']]);
+});
+
 // Existing behaviour that must not change
 test("a difference from a shared component is a question, and stays approved once decided", () => {
   const o = { card: { cornerRadius: 8 }, el: { radius: [4, 4, 4, 4], owners: [{ name: "Card" }], ownersExact: true }, config: { sharedComponents: [{ name: "Card", path: "Card.tsx" }] } };

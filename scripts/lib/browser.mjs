@@ -10,6 +10,20 @@ import { assertLocal, writeJson } from "./config.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const VERBS = new Set(["click", "dblclick", "hover", "focus", "fill", "type", "press", "wait", "scrollintoview", "scroll", "select", "check", "uncheck", "mouse"]);
 
+/** "click .a .b" is a verb and a selector; fill, type and select also take a value after the selector.
+ *  The selector ends at the first space outside brackets and quotes. Use ["fill", ".a .b", "text"] when it has spaces of its own. */
+export function parseStep(step) {
+  if (typeof step === "string" && step.trim().startsWith("[")) step = JSON.parse(step);
+  const [verb, ...rest] = Array.isArray(step) ? step : step.trim().split(/\s+(.*)/s).filter(Boolean);
+  if (!VERBS.has(verb)) throw new Error(`Unsupported step: ${verb}`);
+  if (Array.isArray(step) || !rest.length) return [verb, ...rest];
+  if (verb === "mouse") return [verb, ...rest[0].split(/\s+/)];
+  if (!/^(fill|type|select)$/.test(verb)) return [verb, ...rest];
+  const m = rest[0].match(/^((?:\[(?:"[^"]*"|'[^']*'|[^\]])*\]|\([^)]*\)|[^\s[(])+)\s+(.*)$/s);
+  if (!m) throw new Error(`"${verb}" needs a selector and a value: ${step}`);
+  return [verb, m[1], m[2]];
+}
+
 export function version() {
   try { return execFileSync("agent-browser", ["--version"], { encoding: "utf8" }).trim(); } catch { return null; }
 }
@@ -75,6 +89,7 @@ const MOVED = "You may need to sign in again, or reconnect an account this page 
 export function capture(root, o) {
   assertLocal(o.url);
   if (o.attach && o.mock?.length) throw new Error("--mock cannot be used with --attach");
+  const steps = (o.steps || []).map(parseStep); // a mistake here should stop before the browser opens
   const base = sessionName(root);
   // One browser per output folder, so several captures can run at the same time.
   // --attach reuses a session already connected to the person's own browser; it is never closed here.
@@ -105,12 +120,8 @@ export function capture(root, o) {
       if (id) ab(flags, ["tab", id]);
     }
     if (!evaluate(flags, SETTLE.replace("__SCROLL__", "true"))) warnings.push("The page was still changing after 6 seconds, so measurements may be wrong.");
-    for (const step of o.steps || []) {
-      const [verb, ...rest] = Array.isArray(step) ? step : step.split(/\s+(.*)/s).filter(Boolean);
-      if (!VERBS.has(verb)) throw new Error(`Unsupported step: ${verb}`);
-      ab(flags, [verb, ...(verb === "mouse" && rest[0] ? rest[0].split(" ") : rest)]);
-    }
-    if (o.steps?.length) evaluate(flags, SETTLE.replace("__SCROLL__", "false"));
+    for (const step of steps) ab(flags, step);
+    if (steps.length) evaluate(flags, SETTLE.replace("__SCROLL__", "false"));
     if (o.stretch) {
       const n = evaluate(flags, STRETCH.replace("__SEL__", () => JSON.stringify(o.stretch)));
       if (!n) warnings.push(`No text to lengthen in ${o.stretch}.`);
