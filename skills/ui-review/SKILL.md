@@ -1,7 +1,7 @@
 ---
 name: ui-review
 description: Compares a UI running on localhost with its Figma design (up to 1px tolerance), for exactly the frames the user provides, and writes a report. Reports only, never changes code. Use when the user types /ui-review or asks to review a UI, compare a UI with Figma, or check that it is pixel perfect.
-argument-hint: "[screen name | localhost URL] [Figma frame link or id]"
+argument-hint: "[screen name | localhost URL] [Figma frame link or id] | setup"
 ---
 
 # UI Review
@@ -29,7 +29,14 @@ Run it with `help` to see all options.
 
 ## 1. Prepare
 
-Run `doctor`. For anything that is not ready, give the user the fix from `detail` and wait. Do not install software without their consent.
+Run `doctor`. For each check that is not ready:
+
+- `by: setup`: tell the user in one sentence what is missing (agent-browser, Chrome, or the Figma bridge in `~/.ui-review`) and ask once whether to install it. After a yes, run `setup`; it installs only what is missing and can take a few minutes. Do not install anything without that yes. If it fails because npm has no permission to install globally, give the user the command to run themselves.
+- `by: you`: give the user the steps from `fix`, wait until they say they are done, and run `doctor` again. Skip the "First time only" step if they have used the Figma plugin before.
+
+If the request is only `setup`, do this until everything is ready, tell the user how to start a review, and stop. `configured: false` is not a problem at this point.
+
+The Figma bridge starts by itself when a command needs it and stops after 30 minutes without use.
 
 If the Figma plugin is not connected, the user has to run it in Figma Desktop. Without the design there is nothing to compare; do not guess.
 

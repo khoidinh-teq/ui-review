@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import * as cfg from "./lib/config.mjs";
 import * as figma from "./lib/figma.mjs";
+import * as prep from "./lib/setup.mjs";
 import * as browser from "./lib/browser.mjs";
 import { compare, confirmTwice } from "./lib/compare.mjs";
 import { findShared } from "./lib/shared.mjs";
@@ -14,6 +15,7 @@ import { report } from "./lib/report.mjs";
 const USAGE = `ui-review <command>   (run in the project folder; writes only to .ui-review/)
 
   doctor                                 check the required tools
+  setup                                  install the missing tools: agent-browser, Chrome if there is none, and the Figma bridge in ~/.ui-review
   init                                   find shared components, write .ui-review/config.json
            --mode webview --min 360 --max 430 --desktop 1280
            --mode responsive --widths 375,768,1440
@@ -79,15 +81,13 @@ const main = async () => {
 
   switch (cmd) {
     case "doctor": {
-      const v = browser.version(), bridge = await figma.findBridge();
-      const checks = [
-        { name: "Node 20+", ok: Number(process.versions.node.split(".")[0]) >= 20, detail: process.version },
-        { name: "agent-browser", ok: !!v, detail: v || "Install: npm i -g agent-browser && agent-browser install" },
-        { name: "Figma UI MCP Bridge", ok: !!bridge, detail: bridge ? `port ${bridge.port}` : "Install: claude mcp add --scope user figma-mcp -- npx figma-ui-mcp (guide: https://github.com/TranHoaiHung/figma-ui-mcp)" },
-        { name: "Figma plugin", ok: !!bridge?.connected, detail: bridge?.connected ? bridge.sessions.map((x) => x.fileName).filter(Boolean).join(", ") || "connected" : "Figma Desktop: Plugins → Development → Figma UI MCP Bridge → Run. To install the plugin, see https://github.com/TranHoaiHung/figma-ui-mcp" },
-        { name: "Project configuration", ok: !!config, detail: config ? "found" : "Not found, run init" },
-      ];
-      return print({ root, ready: checks.every((c) => c.ok), checks });
+      const checks = await prep.check();
+      return print({ root, ready: checks.every((c) => c.ok), configured: !!config, checks });
+    }
+    case "setup": {
+      if (Number(process.versions.node.split(".")[0]) < prep.NODE) throw new Error(`Node ${prep.NODE} or later is needed; this is ${process.version}. Install it from https://nodejs.org`);
+      const installed = await prep.setup(), checks = await prep.check();
+      return print({ installed, ready: checks.every((c) => c.ok), checks });
     }
     case "init": {
       const nums = (x) => String(x).split(",").map(Number);

@@ -14,38 +14,41 @@ A Claude Code plugin that compares a UI running on localhost with its Figma desi
 
 The plugin does not check code conventions; that belongs in code review.
 
-## Requirements
-
-1. Node 20 or later.
-2. `npm i -g agent-browser && agent-browser install`
-3. Figma Desktop, and access to the design file.
-4. [figma-ui-mcp](https://github.com/TranHoaiHung/figma-ui-mcp) by TranHoaiHung, which reads the design from Figma. Install both parts once:
-   - **MCP server:** run `claude mcp add --scope user figma-mcp -- npx figma-ui-mcp`, then restart Claude Code.
-   - **Figma plugin:** download and unzip [plugin.zip](https://github.com/TranHoaiHung/figma-ui-mcp/raw/main/plugin.zip). In Figma Desktop, choose Plugins → Development → Import plugin from manifest... and select the unzipped `manifest.json`.
-
-For each review, open the page that contains the frame in Figma Desktop, run Plugins → Development → **Figma UI MCP Bridge**, and keep its window open until the review is done.
-
 ## Install
 
-In Claude Code in a terminal:
+You need Node 22 or later, Figma Desktop, and access to the design file.
 
-```
-/plugin marketplace add khoidinh-teq/ui-review
-/plugin install ui-review@ui-review-local
-```
+1. In Claude Code in a terminal, add the plugin, then start a new session:
 
-The repository is private, so you need access to it and a GitHub sign-in that git can use on your machine. Start a new Claude Code session after installing.
+   ```
+   /plugin marketplace add khoidinh-teq/ui-review
+   /plugin install ui-review@ui-review-local
+   ```
 
-To update to the latest version, run in a terminal:
+2. In the new session, run:
+
+   ```
+   /ui-review:ui-review setup
+   ```
+
+   It checks your machine and, after you agree, installs what is missing: [agent-browser](https://www.npmjs.com/package/agent-browser), Chrome for Testing if you have no Chrome, and [figma-ui-mcp](https://github.com/TranHoaiHung/figma-ui-mcp) by TranHoaiHung, which reads the design from Figma. The last one goes into `~/.ui-review/`.
+
+3. Import the Figma plugin once: in Figma Desktop, open any file, choose Plugins → Development → Import plugin from manifest..., and select the file that setup shows. On a Mac, press Cmd+Shift+G in the file window to paste the path.
+
+You do not need to add the figma-ui-mcp MCP server to Claude Code. If you already have it, it keeps working.
+
+### Update
 
 ```
 claude plugin marketplace update ui-review-local
 claude plugin update ui-review@ui-review-local
 ```
 
-To work on the plugin itself, clone the repository and use the path to your clone in `/plugin marketplace add`. Run the tests with `node --test tests/`; the one that opens a browser is skipped if agent-browser is not installed.
+Then start a new session.
 
 ## Use
+
+Open the page that contains the frame in Figma Desktop, run Plugins → Development → **Figma UI MCP Bridge**, and keep its window open until the review is done. Then, in Claude Code:
 
 ```
 /ui-review:ui-review http://localhost:3000/orders <Figma frame link>
@@ -53,8 +56,22 @@ To work on the plugin itself, clone the repository and use the path to your clon
 
 How each frame was measured is saved, so next time the frame link is enough. The configuration is in `.ui-review/config.json`; commit it to share it with your team. Reports are in `.ui-review/reports/` and stay out of git.
 
+## If something does not work
+
+Run `/ui-review:ui-review setup` again; it shows what is not ready.
+
+- **"The Figma plugin is not connected":** run the plugin in Figma again and keep its window open. It connects within a few seconds.
+- **"Figma did not answer in time":** bring the Figma window to the front and try again. Figma works slowly in the background.
+- **"The frame is not in the file that is open in Figma" or "not on the page":** open the file and page that contain the frame.
+- **npm has no permission to install globally:** run `npm install -g agent-browser` yourself in the way your machine allows, then run setup again.
+
+## Development
+
+Clone the repository and use the path to your clone in `/plugin marketplace add`. Run the tests with `node --test tests/`; the ones that open a browser are skipped if agent-browser is not installed.
+
 ## Limitations
 
+- Used on macOS so far; Windows and Linux have not been tried.
 - Sizes read from Figma are rounded to 1px.
 - Gradients, image content, and icon shapes are checked by looking at screenshots, not by measuring.
 - The Figma bridge does not provide shadow opacity, border widths that differ per side, or text with several colors in one font style. The report notes where this applies.
