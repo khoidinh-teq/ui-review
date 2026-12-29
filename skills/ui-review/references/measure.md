@@ -54,7 +54,9 @@ Open `design.png`, `actual.png`, and `diff.png`. Use `diff.png` only as a guide,
 - **`content`:** leave sample data as it is. If a label, heading, or button has the wrong text, change it to `bug`.
 - **Design measurements are rounded to 1px**, so check 1-2px differences in nested frames in Figma.
 - **Letter spacing with two values** means Figma did not say whether the unit is px or %. Check the unit in Figma before concluding.
-- Look at the screenshots for what measuring cannot catch: gradients, wrong images, wrong icons, layer order, and extra elements in `extras`.
+- **`Total offset`** means each gap is within tolerance but the errors add up along the list. Look for one cause, such as a wrong gap or line height.
+- **`Extra element`** for an icon or image may only mean it was not matched. Check the screenshots; if it really is extra, change it to `bug`.
+- Look at the screenshots for what measuring cannot catch: anything `notes` says was not checked, gradients, wrong images, wrong icons, layer order, and extra elements in `extras`.
 
 Write `OUT/verdicts.json`:
 

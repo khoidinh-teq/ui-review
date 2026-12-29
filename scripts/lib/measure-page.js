@@ -108,6 +108,71 @@
     try { return [id, document.querySelector(sel)]; } catch { return [id, null]; }
   });
 
+  const paintOf = (n, cs, width) => {
+    n.bg = color(cs.backgroundColor);
+    if (cs.backgroundImage !== "none") n.bgImage = cs.backgroundImage.slice(0, 160);
+    const sides = ["Top", "Right", "Bottom", "Left"];
+    const border = sides.map((s) => (cs[`border${s}Style`] === "none" ? 0 : px(cs[`border${s}Width`])));
+    if (border.some(Boolean)) {
+      n.border = border;
+      n.borderColor = color(cs[`border${sides[border.findIndex(Boolean)]}Color`]);
+    }
+    const radius = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"].map((c) => {
+      const v = cs[`border${c}Radius`].split(" ")[0];
+      return v.endsWith("%") ? r2((parseFloat(v) / 100) * width) : px(v);
+    });
+    if (radius.some(Boolean)) n.radius = radius;
+    if (cs.boxShadow !== "none") {
+      n.shadows = cs.boxShadow.split(/,(?![^(]*\))/).map((s) => {
+        const c = s.match(/[a-z]+\([^)]*\)/)?.[0];
+        const v = s.replace(c || "", "").match(/-?[\d.]+px/g)?.map(parseFloat) || [];
+        return { color: color(c), x: v[0], y: v[1], blur: v[2], spread: v[3], inset: /inset/.test(s) };
+      }).filter((s) => s.color[3] > 0);
+      if (!n.shadows.length) delete n.shadows;
+    }
+  };
+  // text-decoration is drawn by the element that sets it, across everything inline inside it.
+  const decorationOf = (el) => {
+    const set = new Set();
+    for (let e = el; e; e = e.parentElement) {
+      const c = getComputedStyle(e);
+      if (c.textDecorationLine !== "none") c.textDecorationLine.split(" ").forEach((x) => set.add(x));
+      if (/^inline-|^none$/.test(c.display) || /absolute|fixed/.test(c.position) || c.float !== "none") break;
+    }
+    return [...set].join(" ") || "none";
+  };
+  let pseudoSkipped = 0;
+  // Decorations drawn with ::before and ::after. The browser gives no box for them, but an absolutely
+  // positioned one can be worked out from its computed style; any other is only counted.
+  const pseudo = (el, which, parent, opacity) => {
+    const cs = getComputedStyle(el, which);
+    if (/^(none|normal)$/.test(cs.content) || cs.display === "none" || cs.visibility !== "visible") return;
+    const op = opacity * parseFloat(cs.opacity), masked = cs.maskImage && cs.maskImage !== "none";
+    const n = { i: nodes.length, p: parent, tag: which, sel: selector(el) + which };
+    const num = (k) => parseFloat(cs[k]) || 0;
+    let w = parseFloat(cs.width), h = parseFloat(cs.height);
+    if (cs.boxSizing !== "border-box") {
+      w += num("paddingLeft") + num("paddingRight") + num("borderLeftWidth") + num("borderRightWidth");
+      h += num("paddingTop") + num("paddingBottom") + num("borderTopWidth") + num("borderBottomWidth");
+    }
+    paintOf(n, cs, w || 0);
+    if (op < 0.01 || !(n.bg[3] > 0 || n.bgImage || n.border || n.shadows || masked) || w === 0 || h === 0) return;
+    const move = cs.transform === "none" ? [1, 0, 0, 1, 0, 0] : cs.transform.match(/^matrix\(([^)]+)\)$/)?.[1].split(",").map(Number);
+    const still = move && Math.abs(move[0] - 1) + Math.abs(move[1]) + Math.abs(move[2]) + Math.abs(move[3] - 1) < 0.001;
+    let host = el;
+    const holds = (e) => { const c = getComputedStyle(e); return c.position !== "static" || c.transform !== "none"; };
+    while (host && !holds(host)) host = host.parentElement;
+    const hc = host && getComputedStyle(host), [x, y] = [parseFloat(cs.left), parseFloat(cs.top)];
+    if (cs.position !== "absolute" || !still || !host || hc.display === "inline" || hc.transform !== "none" || [w, h, x, y].some(Number.isNaN) || nodes.length >= LIMIT) { pseudoSkipped++; return; }
+    const hr = host.getBoundingClientRect();
+    n.box = box({ left: hr.left + parseFloat(hc.borderLeftWidth) - host.scrollLeft + x + num("marginLeft") + move[4], top: hr.top + parseFloat(hc.borderTopWidth) - host.scrollTop + y + num("marginTop") + move[5], width: w, height: h });
+    if (op < 0.995) n.opacity = r2(op);
+    if (masked) n.media = true;
+    const own = nodes[parent];
+    for (const k of ["owners", "ownersExact", "source", "cls"]) if (own?.[k] !== undefined) n[k] = own[k];
+    nodes.push(n);
+  };
+
   const visit = (el, parent, opacity) => {
     if (nodes.length >= LIMIT) return;
     if (/^(script|style|template|noscript|link|meta|br|head)$/.test(el.localName)) return;
@@ -136,7 +201,7 @@
           n.font = {
             family, available: fontAvailable(family), size: px(cs.fontSize), weight: Number(cs.fontWeight), lineHeight: lh,
             spacing: cs.letterSpacing === "normal" ? 0 : px(cs.letterSpacing), color: color(fs.color),
-            align: cs.textAlign, decoration: cs.textDecorationLine, clipText: cs.webkitBackgroundClip === "text",
+            align: cs.textAlign, decoration: decorationOf(el), clipText: cs.webkitBackgroundClip === "text",
           };
           if (!isField) {
             const range = document.createRange();
@@ -158,6 +223,8 @@
               const exact = cs.display !== "inline" && Math.abs(rect.height - pt - pb - h) < 1;
               n.textBox = { x: r2(left + sx), y: r2((exact ? rect.top + pt : mid - h / 2) + sy), w: r2(right - left), h: r2(h) };
               n.lines = lines.length;
+              // What "normal" comes to: the glyph box, and the content box when it holds only this text.
+              if (!lh) n.font.normal = [r2(h / lines.length), ...(cs.display !== "inline" && !el.children.length ? [r2((rect.height - pt - pb) / lines.length)] : [])];
             }
           }
           const clipX = el.scrollWidth - el.clientWidth > 1 && cs.overflowX !== "visible" && !/auto|scroll/.test(cs.overflowX);
@@ -168,27 +235,7 @@
             problems.push({ type: "text-overflow", sel: n.sel, detail: `Text overflows its box by ${Math.round(n.textBox.w - rect.width)}px: "${text.slice(0, 60)}"` });
         }
       }
-      n.bg = color(cs.backgroundColor);
-      if (cs.backgroundImage !== "none") n.bgImage = cs.backgroundImage.slice(0, 160);
-      const sides = ["Top", "Right", "Bottom", "Left"];
-      const border = sides.map((s) => (cs[`border${s}Style`] === "none" ? 0 : px(cs[`border${s}Width`])));
-      if (border.some(Boolean)) {
-        n.border = border;
-        n.borderColor = color(cs[`border${sides[border.findIndex(Boolean)]}Color`]);
-      }
-      const radius = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"].map((c) => {
-        const v = cs[`border${c}Radius`].split(" ")[0];
-        return v.endsWith("%") ? r2((parseFloat(v) / 100) * rect.width) : px(v);
-      });
-      if (radius.some(Boolean)) n.radius = radius;
-      if (cs.boxShadow !== "none") {
-        n.shadows = cs.boxShadow.split(/,(?![^(]*\))/).map((s) => {
-          const c = s.match(/[a-z]+\([^)]*\)/)?.[0];
-          const v = s.replace(c || "", "").match(/-?[\d.]+px/g)?.map(parseFloat) || [];
-          return { color: color(c), x: v[0], y: v[1], blur: v[2], spread: v[3], inset: /inset/.test(s) };
-        }).filter((s) => s.color[3] > 0);
-        if (!n.shadows.length) delete n.shadows;
-      }
+      paintOf(n, cs, rect.width);
       if (op < 0.995) n.opacity = r2(op);
       if (/^(img|svg|video|canvas|picture|i)$/.test(el.localName) || (cs.maskImage && cs.maskImage !== "none")) n.media = true;
       if (el.localName === "img") {
@@ -212,8 +259,11 @@
       index = n.i;
     }
     if (el.localName === "svg") return;
+    const drawsPseudo = index !== parent && !/^(img|input|textarea|select|video|canvas|iframe|br|hr)$/.test(el.localName);
+    if (drawsPseudo) pseudo(el, "::before", index, op);
     for (const c of el.children) visit(c, index, op);
     if (el.shadowRoot) for (const c of el.shadowRoot.children) visit(c, index, op);
+    if (drawsPseudo) pseudo(el, "::after", index, op);
   };
   visit(root, -1, 1);
 
@@ -267,7 +317,7 @@
   }
   return {
     url: location.origin + location.pathname, title: document.title, viewport: { w: innerWidth, h: innerHeight },
-    root: nodes[0]?.box, truncated: nodes.length >= LIMIT, mockHits: window.__uiReviewMockHits,
+    root: nodes[0]?.box, truncated: nodes.length >= LIMIT, pseudoSkipped, mockHits: window.__uiReviewMockHits,
     unmatchedSelectors: tagsFor.filter(([, e]) => !e).map(([id]) => id), problems, nodes,
   };
 })()

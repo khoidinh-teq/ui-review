@@ -64,9 +64,7 @@ const main = async () => {
     const c = cfg.loadConfig(root);
     if (!c) return;
     let screen = (c.screens ||= []).find((x) => x.name === name);
-    const u = new URL(m.url);
-    // The config may be committed: record ids stay out of it.
-    if (!screen) c.screens.push((screen = { name, url: (u.pathname + u.search).replace(/\d{5,}/g, "<id>"), frames: [] }));
+    if (!screen) c.screens.push((screen = { name, url: cfg.savedUrl(m.url), frames: [] }));
     const frame = { nodeId, width: m.frameWidth, state: m.state };
     if (m.width !== m.frameWidth && m.width !== screen.viewport) frame.viewport = m.width;
     for (const k of ["root", "steps", "mock"]) if (m[k] && JSON.stringify(m[k]) !== JSON.stringify(screen[k])) frame[k] = m[k];

@@ -4,7 +4,7 @@ A Claude Code plugin that compares a UI running on localhost with its Figma desi
 
 ## What it checks
 
-- **Design:** size, spacing, corner radius, borders, shadows, colors, font, font size, line height, number of lines, and missing elements. Sizes may differ by up to 1px; colors and fonts must match. Every frame is measured twice, and the report has a separate table for each frame.
+- **Design:** size, spacing, corner radius, borders, shadows, colors, opacity, font, font size, line height, number of lines, and missing elements. Extra text, icons, and images are listed too. Sizes may differ by up to 1px; colors and fonts must match. Every frame is measured twice, and the report has a separate table for each frame.
 - **Scope:** only the frames you provide.
 - **Widths (on request):** for responsive sites, broken layout at each width. For webview projects, also that on desktop the content column has the right width, is centered, has nothing outside it, and looks the same as on a phone.
 - **States (from the frame, or on request):** hover, focus, modal, loading, error, empty, long text. Without a design, only broken layout is checked.
@@ -41,7 +41,7 @@ claude plugin marketplace update ui-review-local
 claude plugin update ui-review@ui-review-local
 ```
 
-To work on the plugin itself, clone the repository and use the path to your clone in `/plugin marketplace add`.
+To work on the plugin itself, clone the repository and use the path to your clone in `/plugin marketplace add`. Run the tests with `node --test tests/`; the one that opens a browser is skipped if agent-browser is not installed.
 
 ## Use
 
@@ -55,6 +55,8 @@ How each frame was measured is saved, so next time the frame link is enough. The
 
 - Sizes read from Figma are rounded to 1px.
 - Gradients, image content, and icon shapes are checked by looking at screenshots, not by measuring.
+- The Figma bridge does not provide shadow opacity, border widths that differ per side, or text with several colors in one font style. The report notes where this applies.
+- `::before` and `::after` are measured only when absolutely positioned; the report counts the others.
 - Component names are available when running a dev server. For production builds or server components, add a `selector` in the configuration.
 - Data states are simulated in the browser. Data fetched on the server needs its own seed or mock.
 - If the dev server's root page `/` returns an empty 404, a sign-in session stored in localStorage cannot be restored. Cookie sessions are not affected.
