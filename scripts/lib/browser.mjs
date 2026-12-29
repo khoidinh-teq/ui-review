@@ -6,6 +6,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { assertLocal, writeJson } from "./config.mjs";
+import { labels } from "./longtext.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const VERBS = new Set(["click", "dblclick", "hover", "focus", "fill", "type", "press", "wait", "scrollintoview", "scroll", "select", "check", "uncheck", "mouse"]);
@@ -86,6 +87,26 @@ export function loginDone(root) {
   return { session: s, saved: true };
 }
 
+const page = (file, slot, options) => fs.readFileSync(path.join(here, file), "utf8").replace(slot, () => JSON.stringify(options)).trim().replace(/^(\/\/.*\n)+/, "").replace(/;$/, "");
+const textScript = (options) => page("text-page.js", "__TEXT__", options);
+/** Measures the page and checks its text, as one expression. */
+export const measureScript = (options) => `(() => { const dom = ${page("measure-page.js", "__OPTIONS__", options)}; if (!dom.error) dom.problems.push(...${textScript({ mode: "now", root: options.root })}.problems); return dom; })()`;
+
+/** Lengthens the texts that come from data, one at a time, and takes one picture of those that break the layout. */
+function tryLongText(flags, root, o) {
+  const got = evaluate(flags, textScript({ mode: "find", root: o.root }));
+  if (!got || got.error) throw new Error(got?.error || "the page gave no result");
+  const isLabel = labels(root), found = [], fixed = [];
+  for (const f of got.found) (isLabel(f.text) ? fixed : found).push(f);
+  if (found.length) try {
+    const boxes = evaluate(flags, textScript({ mode: "show", root: o.root, show: found.map((f) => f.i) }));
+    for (const f of found) f.box = boxes.find((x) => x.i === f.i)?.box || null;
+    const shot = path.resolve(o.out, "long-text.png");
+    ab(flags, o.root ? ["screenshot", o.root, shot] : ["screenshot", "--full", shot]);
+  } finally { evaluate(flags, textScript({ mode: "restore" })); }
+  return { tested: got.tested, skipped: got.skipped, labels: fixed.map((f) => f.text), found: found.map(({ i, ...f }) => f) };
+}
+
 // Without the query string, which can hold ids or tokens.
 const place = (url, from) => { const u = new URL(url); return (u.origin === new URL(from).origin ? "" : u.origin) + (u.pathname.replace(/\/$/, "") || "/"); };
 const MOVED = "You may need to sign in again, or reconnect an account this page depends on.";
@@ -131,9 +152,7 @@ export function capture(root, o) {
       const n = evaluate(flags, STRETCH.replace("__SEL__", () => JSON.stringify(o.stretch)));
       if (!n) warnings.push(`No text to lengthen in ${o.stretch}.`);
     }
-    const js = fs.readFileSync(path.join(here, "measure-page.js"), "utf8")
-      .replace("__OPTIONS__", () => JSON.stringify({ root: o.root, matches: o.matches, column: o.column, fresh: o.fresh }));
-    const dom = evaluate(flags, js);
+    const dom = evaluate(flags, measureScript({ root: o.root, matches: o.matches, column: o.column, fresh: o.fresh }));
     if (!dom || dom.error) throw new Error(dom?.error || "Could not measure the page");
     if (place(dom.url, o.url) !== asked) warnings.push(`The page redirected from ${asked} to ${place(dom.url, o.url)}. ${MOVED}`);
     if (o.mock?.length && !dom.mockHits) warnings.push("No request matched the mock, so this state was NOT checked (the data may be fetched on the server).");
@@ -146,6 +165,8 @@ export function capture(root, o) {
       const args = ["diff", "screenshot", "--baseline", path.resolve(o.baseline), "--output", path.resolve(o.out, "diff.png")];
       diff = ab(flags, [...args, ...(o.root ? ["--selector", o.root] : ["--full"])], { allowFail: true });
     }
+    fs.rmSync(path.resolve(o.out, "long-text.png"), { force: true });
+    if (o.longText) try { dom.longText = tryLongText(flags, root, o); } catch (e) { warnings.push(`Long text could not be tried: ${e.message}`); }
     dom.state = o.state || "default";
     dom.warnings = warnings;
     writeJson(path.join(o.out, "dom.json"), dom);

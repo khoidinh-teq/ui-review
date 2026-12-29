@@ -17,4 +17,4 @@ Rules:
 - You cannot ask the user questions. Leave anything they need to decide as `confirm`, with the options.
 - If a command fails twice for the same reason, stop that part and record it in `notTested`.
 
-Return: the path to `report.md`, the count for each category, the High severity bugs with `file:line`, the differences in old code, the branch used to tell old code apart, the items to confirm grouped by component, what could not be checked, and any `matches` pairs worth saving.
+Return: the path to `report.md`, the count for each category, the High severity bugs with `file:line`, the differences in old code, what breaks with longer text, the branch used to tell old code apart, the items to confirm grouped by component, what could not be checked, and any `matches` pairs worth saving.

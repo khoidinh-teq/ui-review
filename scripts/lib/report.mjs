@@ -28,7 +28,7 @@ export function report(dir, title, layout, root) {
     all.push({ ...f, home: r, ...(j.severity && { severity: j.severity }), category: kind(f.category, j), where: j.file ? `${j.file}${j.line ? `:${j.line}` : ""}` : f.element?.source || null, comment: j.note || f.note, options: j.options || f.options, run: `${r.screen || "?"} · ${r.state || "default"} · ${(f.viewport || r.viewport)?.w}px` });
   }
   for (const [i, x] of extra.entries()) all.push({ home: runs.find((r) => r.frame && r.frame.id === x.frame), id: `A${i + 1}`, severity: "medium", category: "bug", run: x.screen || "", where: x.file ? `${x.file}${x.line ? `:${x.line}` : ""}` : null, comment: x.note, ...x, category: kind(x.category || "bug", x) });
-  const known = new Set(all.map((f) => f.id));
+  const known = new Set([...all, ...runs.flatMap((r) => r.longText?.found || [])].map((f) => f.id));
   const stray = Object.keys(verdicts).filter((k) => !known.has(k));
   const rank = { high: 0, medium: 1, low: 2 };
   // One wrong value seen at several widths is one bug.
@@ -78,7 +78,21 @@ export function report(dir, title, layout, root) {
         return [it.found.map((f) => `**${f.id}** ${KIND[f.category]}<br>${f.node?.name || f.title || ""}: ${f.property}<br>${f.design} → ${f.actual}`).join("<br><br>"), img(got?.app, "App") || (it.found[0].element?.outOfView ? "_Scrolled out of view in the screenshot_" : "_Not in the screenshot_"), img(got?.design, "Design")];
       })), "", ...(groups.size > LIMIT ? [`_${groups.size - LIMIT} more elements have no picture here._`, ""] : [])];
   };
-  let shots = 0;
+  /** What breaks when text that comes from data gets longer. Not a difference from the design, so it is listed apart. */
+  const longText = (r) => {
+    const t = r.longText;
+    if (!t) return [];
+    const list = t.found.filter((f) => verdicts[f.id]?.category !== "false-positive"), o = r.origin || { x: 0, y: 0 }, k = o.whole ? 0 : -1;
+    const HOW = { text: "Longer text", word: "One long word", number: "Larger number" };
+    longs += list.length;
+    let files = new Map();
+    if (root && list.length) try { files = cut(root, r.dir, list.filter((f) => f.box).map((f) => ({ key: f.id, app: { ...f.box, x: f.box.x + k * o.x, y: f.box.y + k * o.y } })), { app: path.join(r.dir, "long-text.png") }, "long-text"); } catch { /* the table is still useful */ }
+    const img = (f) => { const x = files.get(f.id)?.app; return x ? `![Long text](${path.relative(dir, x).split(path.sep).map(encodeURIComponent).join("/")})` : "_Not in the screenshot_"; };
+    const at = (f) => { const j = verdicts[f.id]; return j?.file ? `\`${j.file}${j.line ? `:${j.line}` : ""}\`` : `\`${f.sel}\``; };
+    return [`### ${r.screen} · ${r.state || "default"} · ${r.viewport?.w}px`, "", list.length ? table(["ID", "Text", "Tried with", "What happens", "Code", "Note", "Location", "Picture"], list.map((f) => [f.id, `"${f.text}"${f.similar ? ` and ${f.similar} built the same way` : ""}`, HOW[f.how], f.bad.map((b) => b.detail).join("<br>"), f.age === "old" ? "Old" : f.age === "new" ? "New" : "", verdicts[f.id]?.note || "", at(f), img(f)])) : `_Nothing breaks. ${t.tested} different texts were tried._`, "",
+      ...(t.labels.length ? [`Labels written in the code do not get longer with other data, so these are only named here, in case they are translated: ${t.labels.slice(0, 20).map((x) => `"${x}"`).join(", ")}${t.labels.length > 20 ? `, and ${t.labels.length - 20} more` : ""}.`, ""] : [])];
+  };
+  let shots = 0, longs = 0;
   const out = [`# UI review: ${title || path.basename(dir)}`, "", `Date: ${new Date().toLocaleString("en-GB")}`, "",
     table(["Type", "Count"], [["UI bugs", bugs.length], ["Broken layout", problems.length], ["To confirm", confirm.length], ["Old code that differs from the design", existing.length], ["Inconclusive (the two passes differ)", unstable.length], ["Content differences (may be sample data)", content.length], ["Previously approved", approved.length]]), ""];
   if (v.summary) out.push(v.summary, "");
@@ -114,16 +128,18 @@ export function report(dir, title, layout, root) {
   const loose = all.filter((f) => !framed.includes(f.home) && open(f));
   if (loose.length) out.push("## Differences between widths and other findings", "", differences(loose), "");
   out.push("## Broken layout", "", problems.length ? table(["Type", "Details", "Location", "Screen"], problems.map((p) => [p.type, p.detail, `\`${p.sel}\``, p.run])) : "_None._", "");
+  const long = runs.flatMap(longText);
+  if (long.length) out.push("## Long text", "", "Each text that comes from data was made longer, one at a time, to see what other data would do. These are not differences from the design.", "", ...long);
   if (approved.length) out.push("## Previously approved", "", table(["Element", "Property", "Design", "Actual", "Decision"], approved.map((f) => [f.sharedComponent?.name || f.node?.name, f.property, f.design, f.actual, f.comment])), "");
   if (dismissed.length) out.push("## Dismissed by the agent", "", "Measured automatically, but the agent concluded these are false positives. Review them if in doubt.", "", table(["ID", "Element", "Property", "Design", "Actual", "Reason"], dismissed.map((f) => [f.id, f.node?.name, f.property, f.design, f.actual, f.comment || "no reason given"])), "");
   out.push("## Screenshots", "");
   for (const r of runs) {
     const rel = (n) => path.relative(dir, path.join(r.dir, n)).split(path.sep).map(encodeURIComponent).join("/");
     const has = (n) => fs.existsSync(path.join(r.dir, n));
-    const imgs = [["design.png", "Design"], ["actual.png", "Actual"], ["diff.png", "Difference"]].filter(([n]) => has(n));
+    const imgs = [["design.png", "Design"], ["actual.png", "Actual"], ["diff.png", "Difference"], ["long-text.png", "Long text"]].filter(([n]) => has(n));
     if (imgs.length) out.push(`### ${r.screen} · ${r.state || "default"} · ${r.viewport?.w}px`, "", `| ${imgs.map(([, l]) => l).join(" | ")} |`, `|${imgs.map(() => "---").join("|")}|`, `| ${imgs.map(([n, l]) => `![${l}](${rel(n)})`).join(" | ")} |`, "");
   }
   const file = path.join(dir, "report.md");
   fs.writeFileSync(file, out.join("\n").replace(/\n{3,}/g, "\n\n"));
-  return { file, notChecked: missing, unstable: unstable.length, bugs: bugs.length, layoutProblems: problems.length, confirm: confirm.length, oldCode: existing.length, pictures: shots, content: content.length, dismissed: dismissed.length, ...(stray.length && { warning: `verdicts.json has unknown ids: ${stray.join(", ")}` }) };
+  return { file, notChecked: missing, unstable: unstable.length, bugs: bugs.length, layoutProblems: problems.length, confirm: confirm.length, oldCode: existing.length, pictures: shots, longText: longs, content: content.length, dismissed: dismissed.length, ...(stray.length && { warning: `verdicts.json has unknown ids: ${stray.join(", ")}` }) };
 }

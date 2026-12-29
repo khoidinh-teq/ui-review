@@ -28,6 +28,7 @@ const USAGE = `ui-review <command>   (run in the project folder; writes only to 
            [--attach session]            measure in a tab of an agent-browser session attached to the open Chrome
            [--base branch]               code changed since this branch is new; differences in the rest are listed as old code
            [--new selector]...           say which parts of the page are new instead of asking git
+           [--long-text]                 also lengthen each text that comes from data and report what breaks (check always does)
            [--dark]                      measure the page; compares if <dir> has design.json, else checks only for broken layout
   check    --frame <id|link> --url <url> --out <dir> [--width n] [--screen name] [capture options]
                                          check only the given frame: download the design, measure twice, keep matching results;
@@ -43,7 +44,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 const s = { type: "string" }, b = { type: "boolean" }, many = { type: "string", multiple: true };
 const main = async () => {
   if (!cmd || cmd === "help" || process.argv.includes("--help")) return console.log(USAGE);
-  const { values: o } = parseArgs({ args: rest, options: { node: s, out: s, url: s, done: b, width: s, height: s, state: s, screen: s, frame: many, root: s, step: many, stretch: s, mock: s, dark: b, attach: s, base: s, new: many, mode: s, min: s, max: s, desktop: s, widths: s, dir: s, title: s, project: s } });
+  const { values: o } = parseArgs({ args: rest, options: { node: s, out: s, url: s, done: b, width: s, height: s, state: s, screen: s, frame: many, root: s, step: many, stretch: s, mock: s, dark: b, "long-text": b, attach: s, base: s, new: many, mode: s, min: s, max: s, desktop: s, widths: s, dir: s, title: s, project: s } });
   const need = (...ks) => ks.forEach((k) => { if (!o[k]) throw new Error(`Missing --${k}`); });
   const root = path.resolve(o.project || cfg.projectRoot());
   const config = cfg.loadConfig(root);
@@ -60,7 +61,7 @@ const main = async () => {
     const l = config?.layout;
     if (l?.mode === "webview" && width < l.min) throw new Error(`${width}px is below the minimum supported width of ${l.min}px`);
     return browser.capture(root, {
-      attach: o.attach, url: o.url || f.url, width, height: Number(o.height) || f.height, out, state: o.state || f.state, root: o.root || f.root, steps: o.step || f.steps, stretch: o.stretch, dark: o.dark || f.dark, fresh: o.new,
+      attach: o.attach, url: o.url || f.url, width, height: Number(o.height) || f.height, out, state: o.state || f.state, root: o.root || f.root, steps: o.step || f.steps, stretch: o.stretch, dark: o.dark || f.dark, fresh: o.new, longText: o["long-text"] || f.longText,
       mock: o.mock ? cfg.readJson(path.resolve(root, o.mock)) : f.mock, matches: screen?.matches, baseline: fs.existsSync(path.join(out, "design.json")) ? path.join(out, "design.png") : null,
       column: l?.mode === "webview" && width > l.max ? { max: l.max, ignore: l.ignoreOutside } : undefined,
     });
@@ -77,7 +78,7 @@ const main = async () => {
     screen.frames = [...(screen.frames || []).filter((x) => x.nodeId !== nodeId), { ...screen.frames?.find((x) => x.nodeId === nodeId), ...frame }];
     cfg.writeJson(cfg.configPath(root), c);
   };
-  const saveLayout = (out, dom, kind) => cfg.writeJson(path.join(out, "layout.json"), { screen: o.screen || path.basename(path.dirname(out)), state: dom.state, kind, viewport: dom.viewport, warnings: dom.warnings, problems: dom.problems });
+  const saveLayout = (out, dom, kind) => cfg.writeJson(path.join(out, "layout.json"), { screen: o.screen || path.basename(path.dirname(out)), state: dom.state, kind, viewport: dom.viewport, warnings: dom.warnings, problems: dom.problems, ...(dom.longText && { origin: { x: dom.root.x, y: dom.root.y, whole: !!dom.whole }, longText: { ...dom.longText, found: dom.longText.found.map((f, i) => ({ id: `L${i + 1}`, ...f })) } }) });
 
   switch (cmd) {
     case "doctor": {
@@ -131,13 +132,13 @@ const main = async () => {
           const frame = await figma.fetchDesign(id, out), width = Number(o.width) || f.viewport || screen?.viewport || frame.width;
           const design = cfg.readJson(path.join(out, "design.json")), passes = [];
           for (const dir of [out, inside(path.join(out, "pass-2"))]) {
-            shoot(width, dir, at, screen);
+            shoot(width, dir, { ...at, longText: dir === out }, screen); // once is enough: the page is the same in both passes
             passes.push(compare(design, cfg.readJson(path.join(dir, "dom.json")), withAge, { screen: name, state }));
           }
           const c = confirmTwice(...passes);
           cfg.writeJson(path.join(out, "compare.json"), c);
           remember(name, id, { url, width, frameWidth: frame.width, state, root: o.root ?? at.root, steps: o.step ?? at.steps, mock: o.mock ? cfg.readJson(path.resolve(root, o.mock)) : at.mock });
-          done.push({ frame: id, name: frame.name, width, state, summary: c.summary, warnings: c.warnings, notes: c.notes, age: c.age });
+          done.push({ frame: id, name: frame.name, width, state, summary: c.summary, warnings: c.warnings, notes: c.notes, age: c.age, longText: c.longText && { tested: c.longText.tested, broken: c.longText.found.length } });
         } catch (e) {
           fs.rmSync(path.join(out, "compare.json"), { force: true });
           cfg.writeJson(path.join(out, "failed.json"), { screen: name, state, frame: { id }, error: e.message });
@@ -166,9 +167,9 @@ const main = async () => {
     case "snippet": { // for a browser the CLI cannot reach: the person pastes this into the DevTools console
       need("out");
       const out = inside(o.out), screen = config?.screens?.find((x) => x.name === o.screen);
-      const js = fs.readFileSync(new URL("./lib/measure-page.js", import.meta.url), "utf8").replace("__OPTIONS__", () => JSON.stringify({ root: o.root, matches: screen?.matches }));
+      const js = browser.measureScript({ root: o.root, matches: screen?.matches });
       const f = path.join(out, "measure-snippet.js");
-      fs.writeFileSync(f, `copy(JSON.stringify(${js.trim().replace(/^(\/\/.*\n)+/, "").replace(/;$/, "")}))\n`);
+      fs.writeFileSync(f, `copy(JSON.stringify(${js}))\n`);
       return print({ file: path.relative(root, f), next: "Paste it into the DevTools Console, then run: pbpaste | ui-review import --out <dir>" });
     }
     case "import": {

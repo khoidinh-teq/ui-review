@@ -16,6 +16,8 @@ A frame is done when nothing is `unstable`, there are no warnings, and every des
 
 Differences are split into new and old code by comparing the current branch with the branch it started from, which is named in the report. If that is the wrong branch, add `--base <branch>` (or `base` in the configuration). If the caller says which part of the page is new, pass `--new "<selector>"` instead. If the notes say that no UI file changed, tell the caller that old code could not be told apart.
 
+`check` also makes each text that comes from data longer, one at a time, and lists what breaks under `longText` in `compare.json`, with the texts in `long-text.png`. Labels written in the code are left out and only named. `capture` does this with `--long-text`.
+
 `design` and `capture` are single-pass versions, for trying things out or finding selectors. When the frame is a whole page, the width comes from the frame.
 
 If the frame is only part of a page (card, modal), add `--root "<selector>"` and set `--width` to the real page width. Choose the layer that carries the block's background and corner radius, usually the outermost one (`.ReactModal__Content` with react-modal), not the content layer inside it.
@@ -55,6 +57,8 @@ Open `design.png`, `actual.png`, and `diff.png`. Use `diff.png` only as a guide,
 - **Missing element:** look for it in the screenshot first. If it is there but was not matched, return its selector so it can be saved in `matches`, and measure that element separately.
 - **`confirm`:** open the component and look at its variants. If a variant fits the design and the code chose the wrong one, change it to `bug`. If the page overrides the component's style, that is also a `bug`. Otherwise keep `confirm` with 2-3 options.
 - **`existing`:** the element is drawn by files that did not change on this branch, so it already differed from the design. Still find the cause, but give no `category` unless it is a `false-positive`. If the cause is a line that did change (check with `git diff <base> -- <file>` or `git blame`), add `"age": "new"`; if a `bug` comes from lines that did not change, add `"age": "old"`.
+- **Line breaks:** for each entry in `lineBreaks` of `compare.json`, compare its `lines` with the same text in `design.png`. If a line starts at another word, add it to `extra` with property "Line breaks" as `confirm`, because the browser and Figma wrap slightly differently; if the cause is a wrong width or a wrong `word-break` or `text-wrap` in the code, it is a `bug`.
+- **`longText`:** these are not differences from the design. For each one, find the style that causes it and record `file`, `line`, and a `note` with the fix under its id in `findings` of `verdicts.json`. If the text can never be that long (a fixed list of values, a limit in the form or API that you found in the code), use `false-positive` and say why.
 - **`content`:** leave sample data as it is. If a label, heading, or button has the wrong text, change it to `bug`.
 - **Design measurements are rounded to 1px**, so check 1-2px differences in nested frames in Figma.
 - **Letter spacing with two values** means Figma did not say whether the unit is px or %. Check the unit in Figma before concluding.
