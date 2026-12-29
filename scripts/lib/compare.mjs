@@ -1,0 +1,436 @@
+// Matches Figma nodes to DOM elements, then compares measurements.
+// Positions are always compared relative to a matched neighbour or parent, so one wrong
+// height near the top does not turn into an error on everything below it.
+import crypto from "node:crypto";
+import { parseColor, toHex, sameColor, over } from "./color.mjs";
+
+const WEIGHTS = [[/thin|hairline/, 100], [/extra ?light|ultra ?light/, 200], [/light/, 300], [/medium/, 500], [/semi ?bold|demi/, 600], [/extra ?bold|ultra ?bold/, 800], [/black|heavy/, 900], [/bold/, 700]];
+const weightOf = (style) => {
+  if (style == null) return null;
+  if (!Number.isNaN(Number(style))) return Number(style);
+  const s = String(style).toLowerCase();
+  return WEIGHTS.find(([re]) => re.test(s))?.[1] ?? 400;
+};
+const norm = (s) => String(s ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+const key = (s) => norm(s).toLocaleLowerCase();
+const compact = (s) => String(s).toLowerCase().replace(/[\s_-]+/g, "");
+// next/font renames families to "__Inter_a1b2c3"
+const familyOf = (s) => compact(s.replace(/^__(.+?)_[0-9a-f]{6}$/i, "$1")).replace(/(variable|fallback)$/, "");
+const isContainer = (d) => /^(FRAME|INSTANCE|COMPONENT|COMPONENT_SET|GROUP|SECTION)$/.test(d.type);
+const FRAMELESS = /^(GROUP|BOOLEAN_OPERATION)$/;
+const px = (n) => `${Math.round(n * 100) / 100}px`;
+const center = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+
+export function flattenDesign(tree) {
+  const out = [];
+  const visit = (n, parent, origin, isRoot) => {
+    const x = isRoot ? 0 : origin.x + (n.x || 0), y = isRoot ? 0 : origin.y + (n.y || 0);
+    const solids = (n.fills || []).filter((f) => f.visible !== false);
+    const single = n.fill && n.type !== "TEXT" ? { color: n.fill, opacity: n.fillOpacity } : solids.length === 1 && solids[0].type === "SOLID" ? solids[0] : null;
+    const paint = single && parseColor(single.color);
+    if (paint) paint[3] = single.opacity ?? 1;
+    const d = {
+      i: out.length, p: parent?.i ?? -1, id: n.id, name: n.name, type: n.type, raw: n, kids: [],
+      box: { x, y, w: n.width || 0, h: n.height || 0 },
+      path: parent ? `${parent.path} / ${n.name}` : n.name,
+      component: n.componentName || null,
+      fill: paint, complexFill: solids.length > 1 || solids.some((f) => f.type !== "SOLID"),
+      stroke: n.stroke ? parseColor(n.stroke) : null,
+      image: !!n.hasImage && !(n.children || []).some((c) => c.type === "TEXT") && !(n.children || []).length,
+      icon: !!n.isIcon || /^(VECTOR|BOOLEAN_OPERATION|STAR|POLYGON)$/.test(n.type),
+      absolute: n.layoutPositioning === "ABSOLUTE", rotated: !!n.rotation,
+      instance: n.type === "INSTANCE" ? n.name : parent?.instance || null,
+    };
+    if (n.type === "TEXT") { d.text = norm(n.content); d.kind = "text"; if (!d.text) return; }
+    else if (d.icon) d.kind = "icon";
+    else if (d.image) d.kind = "image";
+    else d.kind = isContainer(d) ? "box" : "shape";
+    d.visual = !!(d.fill || d.complexFill || d.stroke || n.cornerRadius || n.effects?.length);
+    out.push(d);
+    parent?.kids.push(d.i);
+    if (d.kind === "icon" || d.kind === "image") return;
+    const next = FRAMELESS.test(n.type) && !isRoot ? origin : { x, y };
+    for (const c of n.children || []) visit(c, d, next, false);
+  };
+  visit(tree, null, { x: 0, y: 0 }, true);
+  return out;
+}
+
+function prepareDom(dom) {
+  const o = dom.root || { x: 0, y: 0 };
+  const shift = (b) => b && { x: b.x - o.x, y: b.y - o.y, w: b.w, h: b.h };
+  const nodes = dom.nodes.map((n) => ({ ...n, box: shift(n.box), textBox: shift(n.textBox), kids: [] }));
+  nodes.forEach((n) => { if (n.p >= 0) nodes[n.p].kids.push(n.i); });
+  return nodes;
+}
+const ancestors = (nodes, i) => { const a = []; for (let n = nodes[i]; n; n = nodes[n.p]) a.push(n.i); return a; };
+
+/** design index -> { el, via } */
+export function match(design, dom) {
+  const m = new Map(), used = new Set();
+  const put = (d, el, via) => { m.set(d.i, { el, via }); used.add(el.i); };
+  for (const el of dom) for (const id of el.matchIds || []) {
+    const d = design.find((x) => x.id === id);
+    if (d) put(d, el, "manual");
+  }
+  const anchor = (d) => (d.raw.textAlign === "CENTER" ? 0.5 : d.raw.textAlign === "RIGHT" ? 1 : 0);
+  const domText = dom.filter((n) => n.text);
+  const gapTo = (d, el, dy = 0) => {
+    const b = el.textBox || el.box, a = anchor(d);
+    return { dx: Math.abs(d.box.x + d.box.w * a - (b.x + b.w * a)), dy: Math.abs(center(d.box).y + dy - center(b).y) };
+  };
+  // 1. identical text, nearest pair first
+  const pairs = [];
+  for (const d of design) if (d.kind === "text" && !m.has(d.i))
+    for (const el of domText) if (!used.has(el.i) && key(el.text) === key(d.text)) {
+      const g = gapTo(d, el);
+      pairs.push([g.dx + g.dy, d, el]);
+    }
+  pairs.sort((a, b) => a[0] - b[0]);
+  for (const [, d, el] of pairs) if (!m.has(d.i) && !used.has(el.i)) put(d, el, "text");
+  // 2. different text in the same place (sample data), corrected by the drift of the nearest match
+  const known = design.filter((d) => d.kind === "text" && m.has(d.i));
+  const drift = (d) => {
+    const near = known.map((k) => [Math.abs(center(k.box).y - center(d.box).y), k]).sort((a, b) => a[0] - b[0])[0]?.[1];
+    if (!near) return 0;
+    const b = m.get(near.i).el; return center(b.textBox || b.box).y - center(near.box).y;
+  };
+  const loose = [];
+  for (const d of design) if (d.kind === "text" && !m.has(d.i)) {
+    const dy0 = drift(d);
+    for (const el of domText) if (!used.has(el.i)) {
+      const g = gapTo(d, el, dy0);
+      if (g.dx <= 32 && g.dy <= 24) loose.push([g.dx + g.dy + 2 * Math.abs((d.raw.fontSize || 0) - el.font.size), d, el]);
+    }
+  }
+  loose.sort((a, b) => a[0] - b[0]);
+  for (const [, d, el] of loose) if (!m.has(d.i) && !used.has(el.i)) put(d, el, "position");
+
+  // 3. containers: the lowest common ancestor of their matched texts, or an ancestor holding the same texts
+  const under = new Map();
+  for (const d of design) if (d.kind === "text" && m.has(d.i)) for (const a of ancestors(design, d.i)) (under.get(a) || under.set(a, []).get(a)).push(m.get(d.i).el.i);
+  const domCount = new Array(dom.length).fill(0);
+  for (const d of design) if (d.kind === "text" && m.has(d.i)) for (const a of ancestors(dom, m.get(d.i).el.i)) domCount[a]++;
+  if (!m.has(0)) put(design[0], dom[0], "root");
+  const taken = new Set([...m.values()].map((x) => x.el.i));
+  known.forEach((d) => taken.delete(m.get(d.i).el.i));
+  design.forEach((d) => { if (d.kind === "text" && m.has(d.i)) taken.delete(m.get(d.i).el.i); });
+  for (const d of design) {
+    if ((d.kind !== "box" && d.kind !== "shape") || m.has(d.i)) continue;
+    const texts = under.get(d.i);
+    if (!texts?.length) continue;
+    let common = ancestors(dom, texts[0]);
+    for (const t of texts.slice(1)) { const s = new Set(ancestors(dom, t)); common = common.filter((i) => s.has(i)); }
+    const chain = common.filter((i) => domCount[i] === texts.length && !taken.has(i));
+    if (!chain.length) continue;
+    const cost = (i) => {
+      const el = dom[i];
+      let c = Math.min(Math.abs(el.box.w - d.box.w), 200) + Math.min(Math.abs(el.box.h - d.box.h), 200);
+      if (d.fill && !(el.bg?.[3] > 0 || el.bgImage)) c += 60;
+      if (d.stroke && !el.border && !el.shadows) c += 40;
+      if (d.raw.cornerRadius && !el.radius) c += 20;
+      if (!d.visual && (el.border || el.bg?.[3] > 0)) c += 30;
+      return c;
+    };
+    // Outer design frames come first in the walk, so prefer the outermost element on ties.
+    const best = chain.map((i) => [cost(i), dom[i].i]).sort((a, b) => a[0] - b[0] || a[1] - b[1])[0];
+    m.set(d.i, { el: dom[best[1]], via: "structure" });
+    taken.add(best[1]);
+  }
+  // 4. nodes without text: nearest suitable element inside the matched parent
+  const pool = dom.filter((n) => !n.text && !taken.has(n.i));
+  const cands = [];
+  for (const d of design) {
+    if (m.has(d.i) || d.kind === "text" || (!d.visual && d.kind !== "icon" && d.kind !== "image")) continue;
+    if (under.get(d.i)?.length) continue;
+    const p = ancestors(design, d.i).slice(1).find((a) => m.has(a));
+    const host = m.get(p).el, from = design[p].box;
+    for (const el of pool) {
+      if (!ancestors(dom, el.i).includes(host.i) || el.i === host.i) continue;
+      if (d.kind === "icon" && !el.media && !el.bgImage) continue;
+      if (d.kind === "image" && !el.media && !el.bgImage) continue;
+      if (d.kind !== "icon" && d.kind !== "image" && !(el.bg?.[3] > 0 || el.border || el.bgImage || el.shadows || el.media)) continue;
+      const c1 = center(d.box), c2 = center(el.box);
+      // Measure from whichever edge of the parent is closer, so width changes do not break the match.
+      const off = (axis, size) => Math.min(
+        Math.abs(c1[axis] - from[axis] - (c2[axis] - host.box[axis])),
+        Math.abs(from[axis] + from[size] - c1[axis] - (host.box[axis] + host.box[size] - c2[axis])));
+      const cost = off("x", "w") + off("y", "h") + (Math.abs(d.box.w - el.box.w) + Math.abs(d.box.h - el.box.h)) / 2;
+      if (cost <= Math.max(48, Math.min(d.box.w, d.box.h) * 0.5)) cands.push([cost, d, el]);
+    }
+  }
+  cands.sort((a, b) => a[0] - b[0]);
+  for (const [, d, el] of cands) if (!m.has(d.i) && !taken.has(el.i)) { m.set(d.i, { el, via: "geometry" }); taken.add(el.i); }
+  return m;
+}
+
+/** The shared component that rendered this element, if any. */
+export function sharedOwner(el, dom, config) {
+  const shared = config?.sharedComponents || [];
+  const byName = (n) => shared.find((c) => compact(c.name) === compact(n));
+  if (el.owners?.length) {
+    // With exact owners the first name wrote the element; a shared component may itself be built from smaller ones.
+    for (const o of el.owners) { const c = byName(o.name); if (c) return { name: c.name, path: c.path, exact: !!el.ownersExact }; }
+    if (el.ownersExact) return null;
+  }
+  for (let n = el; n; n = dom[n.p]) {
+    const c = shared.find((s) => s.selector && (n.cls || "").split(/\s+/).includes(s.selector.replace(/^\./, "")));
+    if (c) return { name: c.name, path: c.path, exact: false };
+    const kit = (config?.uiKitPrefixes || []).find((p) => (n.cls || "").split(/\s+/).some((x) => x.startsWith(p)));
+    if (kit) return { name: `UI kit (${kit}*)`, path: null, exact: false };
+  }
+  return null;
+}
+
+export function compare(designData, domData, config = {}, meta = {}) {
+  const tol = config.tolerance ?? 1;
+  const design = flattenDesign(designData.tree);
+  const dom = prepareDom(domData);
+  const m = match(design, dom);
+  const findings = [], notes = [];
+
+  const add = (d, el, property, expected, actual, extra = {}) => {
+    const owner = el && !extra.outside ? sharedOwner(el, dom, config) : null;
+    const delta = extra.delta ?? null;
+    let category = extra.category || (owner ? "confirm" : "bug");
+    const f = {
+      id: crypto.createHash("sha1").update([meta.screen, meta.state, d?.id, extra.other, property].join("|")).digest("hex").slice(0, 8),
+      category, severity: extra.severity || (delta == null ? "medium" : Math.abs(delta) > 8 ? "high" : Math.abs(delta) > 3 ? "medium" : "low"),
+      property, design: expected, actual, delta: delta == null ? null : Math.round(delta * 100) / 100,
+      node: d && { id: d.id, name: d.name, path: d.path, component: d.instance },
+      element: el && { selector: el.sel, box: el.box, cls: el.cls, source: el.source, owners: el.owners?.slice(0, 4), via: m.get(d?.i)?.via },
+      sharedComponent: owner, note: extra.note,
+    };
+    if (f.category === "confirm") {
+      const ok = (config.approvedDeviations || []).find((a) => compact(a.component) === compact(owner?.name || "") && a.property === property && a.design === expected && a.actual === actual);
+      if (ok) { f.category = "approved"; f.note = ok.decision; }
+    }
+    findings.push(f);
+  };
+
+  const root = design[0], rootEl = m.get(0).el;
+  if (Math.abs(root.box.w - rootEl.box.w) > tol)
+    notes.push(`Chiều rộng khung design là ${root.box.w}px nhưng vùng đo là ${rootEl.box.w}px. Hãy đặt viewport hoặc --root cho khớp trước khi tin các số đo.`);
+  if (design.some((d) => d.raw.childCount && !d.raw.children)) notes.push("Cây design bị cắt bớt ở vài nhánh sâu.");
+
+  const bgUnder = (i) => { for (let n = dom[i]; n; n = dom[n.p]) if (n.bg?.[3] > 0) return n.bg[3] < 1 && n.p >= 0 ? over(n.bg, bgUnder(n.p)) : n.bg; return [255, 255, 255, 1]; };
+  const looksSame = (a, b, base) => sameColor(a, b) || ((a[3] < 1 || b[3] < 1) && sameColor(over(a, base), over(b, base)));
+
+  // Box used for spacing. Invisible wrappers count as the content inside them, because the same
+  // gap may be built with margin, padding or gap in code.
+  const dBox = (d) => {
+    if (d.kind === "text" || d.visual || d.kind !== "box") return [d.box];
+    const kids = d.kids.map((i) => design[i]).filter((k) => m.has(k.i));
+    if (!kids.length) return [d.box];
+    return [union(kids.map((k) => dBox(k)[0]))];
+  };
+  const eBox = (d) => {
+    const { el } = m.get(d.i);
+    if (d.kind === "text") return el.textBox ? [el.textBox, { ...el.box, y: el.textBox.y, h: el.textBox.h }] : [el.box];
+    if (d.visual || d.kind !== "box") return [el.box];
+    const kids = d.kids.map((i) => design[i]).filter((k) => m.has(k.i));
+    if (!kids.length) return [el.box];
+    return [union(kids.map((k) => eBox(k)[0]))];
+  };
+  // The bridge drops the unit of letter-spacing: 4% arrives as 4. Work it out from how wide the text is drawn.
+  const units = new Map();
+  for (const d of design) {
+    const r = d.raw, ls = r.letterSpacing, n = [...(d.text || "")].length;
+    if (!ls || !r.fontSize || n < 3 || d.box.h > r.fontSize * 2.4 || !/WIDTH_AND_HEIGHT/.test(r.textAutoResize || "")) continue;
+    const asPx = ls * n, asPct = (ls / 100) * r.fontSize * n, el = m.get(d.i)?.via === "text" ? m.get(d.i).el : null;
+    const cjk = (d.text.match(/[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/g) || []).length;
+    const natural = el?.lines === 1 && el.textBox && Math.abs(el.font.size - r.fontSize) < 0.1 ? el.textBox.w - (el.font.spacing || 0) * n : cjk === n ? n * r.fontSize * 0.95 : null;
+    // Too close to call when both readings give nearly the same width.
+    if (natural == null || Math.abs(asPx - asPct) < Math.max(6, d.box.w * 0.08)) continue;
+    units.set(`${ls}|${r.fontSize}`, Math.abs(d.box.w - natural - asPx) < Math.abs(d.box.w - natural - asPct) ? "px" : "%");
+  }
+  const spacingOf = (ls, size) => { const u = units.get(`${ls}|${size}`), pct = (ls / 100) * size; return !ls ? [0] : u === "px" ? [ls] : u === "%" ? [pct] : [ls, pct]; };
+  const best = (values, want) => values.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a));
+
+  for (const d of design) {
+    const hit = m.get(d.i);
+    if (!hit) continue;
+    const { el } = hit, r = d.raw;
+    if (d.kind === "text") {
+      const f = el.font;
+      if (hit.via === "position") add(d, el, "Nội dung chữ", d.text.slice(0, 120), el.text.slice(0, 120), { category: "content", severity: "low", note: "Ghép theo vị trí. Có thể chỉ là dữ liệu mẫu." });
+      else if (norm(el.text) !== d.text) add(d, el, "Chữ hoa/thường", d.text.slice(0, 120), el.text.slice(0, 120), { severity: "low" });
+      if (!f) continue;
+      const mixed = r.mixedStyles || {};
+      if (r.fontFamily && !mixed.font) {
+        if (compact(r.fontFamily) !== familyOf(f.family)) add(d, el, "Font", r.fontFamily, f.family, { severity: "high" });
+        else if (!f.available) add(d, el, "Font", r.fontFamily, `${f.family} (khai báo nhưng không tải được)`, { severity: "high" });
+        const w = weightOf(r.fontWeight);
+        if (w !== f.weight) add(d, el, "Độ đậm chữ", String(w), String(f.weight));
+      }
+      if (r.fontSize && !mixed.fontSize && Math.abs(r.fontSize - f.size) > 0.1) add(d, el, "Cỡ chữ", px(r.fontSize), px(f.size), { severity: Math.abs(r.fontSize - f.size) > 2 ? "high" : "medium" });
+      const lh = typeof r.lineHeight === "number" ? r.lineHeight : /%$/.test(r.lineHeight || "") ? (parseFloat(r.lineHeight) / 100) * r.fontSize : null;
+      if (lh && f.lineHeight && Math.abs(lh - f.lineHeight) > 0.6) add(d, el, "Line-height", px(lh), px(f.lineHeight), { delta: f.lineHeight - lh });
+      const ls = r.letterSpacing || 0, want = !mixed.letterSpacing && r.fontSize ? spacingOf(ls, r.fontSize) : null;
+      if (want && !want.some((v) => Math.abs(v - (f.spacing || 0)) <= 0.02))
+        add(d, el, "Letter-spacing", want.length > 1 ? `${px(want[0])} hoặc ${px(want[1])} (Figma không cho biết px hay %)` : px(want[0]), px(f.spacing || 0), { severity: "low", delta: want.length > 1 ? undefined : (f.spacing || 0) - want[0] });
+      const ink = r.fill && parseColor(r.fill);
+      if (ink && !r.segments && !r.fills && !f.clipText) {
+        const got = [...f.color.slice(0, 3), f.color[3] * (el.opacity ?? 1)];
+        const alpha = ancestors(design, d.i).reduce((a, i) => a * (design[i].raw.opacity ?? 1), 1);
+        ink[3] = alpha;
+        if (!looksSame(ink, got, bgUnder(el.i))) add(d, el, "Màu chữ", toHex(ink), toHex(got), { severity: "high" });
+      }
+      if (r.textDecoration === "UNDERLINE" && !/underline/.test(f.decoration)) add(d, el, "Gạch chân", "có", "không", { severity: "low" });
+      if (el.lines && r.fontSize && hit.via === "text") {
+        const lines = Math.max(1, Math.round(d.box.h / (lh || r.fontSize * 1.21)));
+        if (lines !== el.lines && /WIDTH_AND_HEIGHT|HEIGHT/.test(r.textAutoResize || "HEIGHT")) add(d, el, "Số dòng chữ", `${lines} dòng`, `${el.lines} dòng`);
+      }
+      continue;
+    }
+    const sized = d.i !== 0 && !d.rotated && (d.visual || d.kind === "icon" || d.kind === "image");
+    // A box that hugs its text is as wide as the glyphs; its padding is checked instead.
+    const lay = r.layout, hugsText = lay && (lay.mode === "HORIZONTAL" ? lay.primarySizing : lay.counterSizing) === "AUTO" && design.some((x) => x.kind === "text" && ancestors(design, x.i).includes(d.i));
+    if (sized) for (const [k, label] of [["w", "Chiều rộng"], ["h", "Chiều cao"]]) {
+      if (k === "w" && hugsText) continue;
+      const delta = el.box[k] - d.box[k];
+      // Bridge sizes are rounded to whole pixels.
+      if (Math.abs(delta) > tol + 0.01) add(d, el, label, px(d.box[k]), px(el.box[k]), { delta });
+    }
+    if (d.kind === "icon") {
+      const paint = d.fill || d.stroke;
+      if (paint && el.paint?.[3] > 0 && !sameColor(paint, el.paint)) add(d, el, "Màu icon", toHex(paint), toHex(el.paint));
+      continue;
+    }
+    if (d.kind === "image") { cornerCheck(d, el); continue; }
+    if (d.fill) {
+      const got = el.bg[3] > 0 ? el.bg : bgUnder(el.i);
+      const under = el.p >= 0 ? bgUnder(el.p) : [255, 255, 255, 1];
+      if (!el.bgImage && !looksSame(d.fill, got, under)) add(d, el, "Màu nền", toHex(d.fill), toHex(got), { severity: "high" });
+      else if (el.bgImage) add(d, el, "Màu nền", toHex(d.fill), "ảnh hoặc gradient");
+    } else if (d.complexFill) notes.push(`"${d.path}" dùng gradient hoặc nhiều lớp màu, cần xem bằng mắt (${el.sel}).`);
+    if (d.stroke) {
+      const width = r.strokeWeight || 1;
+      const ring = el.shadows?.find((s) => !s.x && !s.y && !s.blur && s.spread);
+      const got = el.border ? Math.max(...el.border) : ring ? ring.spread : 0;
+      if (Math.abs(width - got) > 0.3) add(d, el, "Độ dày viền", px(width), px(got));
+      const c = el.border ? el.borderColor : ring?.color;
+      if (c && !looksSame(d.stroke, c, bgUnder(el.i))) add(d, el, "Màu viền", toHex(d.stroke), toHex(c));
+    } else if (el.border && !r.strokes && d.visual) add(d, el, "Độ dày viền", "không viền", px(Math.max(...el.border)));
+    cornerCheck(d, el);
+    const shadows = (r.effects || []).filter((e) => /DROP_SHADOW|INNER_SHADOW/.test(e.type));
+    const got = (el.shadows || []).filter((s) => s.x || s.y || s.blur);
+    if (shadows.length !== got.length) add(d, el, "Đổ bóng", shadows.length ? `${shadows.length} lớp` : "không có", got.length ? `${got.length} lớp` : "không có");
+    else if (shadows.length) {
+      const f = (s) => s.map((x) => x.join(" ")).sort().join(" | ");
+      const a = f(shadows.map((e) => [e.offset?.x || 0, e.offset?.y || 0, e.radius || 0, e.spread || 0])), b = f(got.map((s) => [s.x, s.y, s.blur, s.spread]));
+      if (a !== b) add(d, el, "Đổ bóng", a, b, { severity: "low", note: "x y blur spread" });
+    }
+    spacing(d, el);
+  }
+
+  function cornerCheck(d, el) {
+    const c = d.raw.cornerRadius;
+    const want = typeof c === "object" && c ? [c.tl, c.tr, c.br, c.bl] : Array(4).fill(c || 0);
+    if (!d.visual && !c) return;
+    const cap = (v, b) => Math.min(v, Math.min(b.w, b.h) / 2);
+    const a = want.map((v) => cap(v, d.box)), b = (el.radius || [0, 0, 0, 0]).map((v) => cap(v, el.box));
+    if (a.some((v, i) => Math.abs(v - b[i]) > tol)) add(d, el, "Bo góc", want.map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"), (el.radius || [0, 0, 0, 0]).map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"));
+  }
+
+  function spacing(d, el) {
+    const layout = d.raw.layout;
+    const kids = d.kids.map((i) => design[i]).filter((k) => !k.absolute && !k.rotated);
+    const ok = kids.filter((k) => m.has(k.i));
+    if (!ok.length) return;
+    const horizontal = layout?.mode === "HORIZONTAL";
+    const [ax, len, cx, clen] = horizontal ? ["x", "w", "y", "h"] : ["y", "h", "x", "w"];
+    const slack = (...ks) => (ks.some((k) => k.kind === "box" && !k.visual) ? 1 : 0); // rounding of nested wrappers
+    if (layout && !layout.wrap && layout.mode !== "GRID") {
+      for (let i = 1; i < kids.length; i++) {
+        const a = kids[i - 1], b = kids[i];
+        if (!m.has(a.i) || !m.has(b.i)) continue;
+        const da = dBox(a)[0], db = dBox(b)[0];
+        const direct = !slack(a, b) && layout.align !== "SPACE_BETWEEN";
+        const want = direct ? layout.itemSpacing : db[ax] - (da[ax] + da[len]);
+        if (layout.align === "SPACE_BETWEEN") continue;
+        // Fixed-width text: the free space after the glyphs is not a gap.
+        if (horizontal && a.kind === "text" && !/WIDTH/.test(a.raw.textAutoResize || "")) continue;
+        const got = best(eBox(a).flatMap((p) => eBox(b).map((q) => q[ax] - (p[ax] + p[len]))), want);
+        if (Math.abs(got - want) > tol + slack(a, b) + 0.05)
+          add(b, m.get(b.i).el, `Khoảng cách với "${a.name}"`, px(want), px(got), { delta: got - want, other: a.id, ...blame(a, b, el) });
+      }
+    }
+    if (d.i !== 0 && !d.visual) return;
+    const first = ok[0] === kids[0] ? kids[0] : null, last = ok.at(-1) === kids.at(-1) ? kids.at(-1) : null;
+    const inner = (k, axis, size, label1, label2, both) => {
+      const db = dBox(k)[0], ebs = eBox(k);
+      const checks = both === "start" ? [0] : both === "end" ? [1] : both === "center" ? [0.5] : [0];
+      for (const t of checks) {
+        const want = t === 1 ? d.box[axis] + d.box[size] - db[axis] - db[size] : db[axis] + db[size] * t - d.box[axis] - d.box[size] * t;
+        const got = best(ebs.map((b) => (t === 1 ? el.box[axis] + el.box[size] - b[axis] - b[size] : b[axis] + b[size] * t - el.box[axis] - el.box[size] * t)), want);
+        if (Math.abs(got - want) > tol + slack(k) + (t === 0.5 ? 0.5 : 0.05))
+          add(k, m.get(k.i).el, t === 0.5 ? `Căn giữa ${axis === "x" ? "ngang" : "dọc"} trong "${d.name}"` : `${t ? label2 : label1} trong "${d.name}"`, px(want), px(got), { delta: got - want, other: d.id, ...blame(k, k, el) });
+      }
+    };
+    const names = { x: ["Khoảng cách trái", "Khoảng cách phải"], y: ["Khoảng cách trên", "Khoảng cách dưới"] };
+    if (layout && layout.mode !== "GRID") {
+      const a = layout.align;
+      const hugs = layout.primarySizing === "AUTO";
+      if (first && (hugs || (a !== "CENTER" && a !== "MAX"))) inner(first, ax, len, ...names[ax], "start");
+      if (!hugs && a === "CENTER" && ok.length === 1 && kids.length === 1) inner(ok[0], ax, len, ...names[ax], "center");
+      if (last && d.i !== 0 && (hugs || a === "MAX" || a === "SPACE_BETWEEN") && !(horizontal && last.kind === "text" && !/WIDTH/.test(last.raw.textAutoResize || ""))) inner(last, ax, len, ...names[ax], "end");
+      if (!layout.wrap) for (const k of ok) {
+        const t = k.kind === "text" && cx === "x" ? { CENTER: "center", RIGHT: "end" }[k.raw.textAlign] : null;
+        inner(k, cx, clen, ...names[cx], t || { CENTER: "center", MAX: "end" }[layout.crossAlign] || "start");
+      }
+    } else if (!layout) for (const k of ok) for (const [axis, size] of [["x", "w"], ["y", "h"]]) {
+      const t = k.kind === "text" && axis === "x" ? { CENTER: "center", RIGHT: "end" }[k.raw.textAlign] : null;
+      inner(k, axis, size, ...names[axis], t || "start");
+    }
+  }
+  /** Spacing belongs to whoever wrote the container. */
+  function blame(a, b, host) {
+    const owner = sharedOwner(host, dom, config);
+    const inside = sharedOwner(m.get(b.i).el, dom, config);
+    return owner && inside ? {} : { outside: true };
+  }
+
+  // Nodes with no counterpart. Only the outermost one is reported.
+  const missing = [];
+  for (const d of design) {
+    if (m.has(d.i) || (d.kind === "box" && !d.visual) || missing.some((x) => ancestors(design, d.i).includes(x.i))) continue;
+    missing.push(d);
+    const strong = d.kind === "text";
+    add(d, null, "Thiếu phần tử", strong ? `Chữ "${d.text.slice(0, 80)}"` : `${{ icon: "Icon", image: "Ảnh" }[d.kind] || "Khối"} "${d.name}" ${d.box.w}×${d.box.h}`, "không tìm thấy",
+      { severity: strong ? "high" : "medium", note: "Cần xem ảnh trước khi kết luận: có thể chỉ là ghép chưa trúng." });
+  }
+  const seen = new Set([...m.values()].map((x) => x.el.i));
+  const extras = dom.filter((n) => n.text && !seen.has(n.i)).map((n) => ({ text: n.text.slice(0, 80), selector: n.sel }));
+  const visible = design.filter((d) => d.kind === "text" || d.visual || d.kind === "icon" || d.kind === "image");
+  for (const x of extras.slice(0, 10)) {
+    const el = dom.find((n) => n.sel === x.selector);
+    findings.push({ id: crypto.createHash("sha1").update([meta.screen, meta.state, x.selector, "extra"].join("|")).digest("hex").slice(0, 8), category: "content", severity: "low", property: "Phần tử thừa", design: "không có", actual: `Chữ "${x.text}"`, delta: null, node: { name: x.text.slice(0, 30) }, element: { selector: x.selector, box: el?.box, source: el?.source, owners: el?.owners?.slice(0, 4) }, note: "Có trên trang nhưng không có trong design. Có thể chỉ là dữ liệu nhiều hơn mẫu." });
+  }
+  if (extras.length > 10) notes.push(`Trang có ${extras.length} đoạn chữ không có trong design, bảng chỉ ghi 10 đoạn đầu.`);
+  const rank = { high: 0, medium: 1, low: 2 };
+  findings.sort((a, b) => rank[a.severity] - rank[b.severity]);
+  const count = (c) => findings.filter((f) => f.category === c).length;
+  return {
+    ...meta, frame: { id: designData.tree.id, name: designData.tree.name }, passes: 1, viewport: domData.viewport, url: domData.url,
+    summary: { bug: count("bug"), confirm: count("confirm"), content: count("content"), approved: count("approved"), matched: visible.filter((d) => m.has(d.i)).length, total: visible.length },
+    warnings: domData.warnings || [], notes, problems: domData.problems || [], findings, extras: extras.slice(0, 30),
+  };
+}
+
+/** Keeps only what two separate measurements agree on; anything else is marked as unstable. */
+export function confirmTwice(a, b) {
+  const same = (x, y) => x === y || (/^-?[\d.]+px$/.test(x) && /^-?[\d.]+px$/.test(y) && Math.abs(parseFloat(x) - parseFloat(y)) <= 0.25);
+  const second = new Map(b.findings.map((f) => [f.id, f])), first = new Set(a.findings.map((f) => f.id));
+  const shaky = (f, one, two) => ({ ...f, category: "unstable", actual: `Lần 1: ${one} · Lần 2: ${two}`, note: "Hai lần đo cho kết quả khác nhau, chưa thể kết luận." });
+  const findings = a.findings.map((f) => { const g = second.get(f.id); return g && same(f.actual, g.actual) ? f : shaky(f, f.actual, g ? g.actual : "khớp design"); });
+  for (const g of b.findings) if (!first.has(g.id)) findings.push(shaky(g, "khớp design", g.actual));
+  const count = (c) => findings.filter((f) => f.category === c).length;
+  const notes = [...new Set([...a.notes, ...b.notes])], warnings = [...new Set([...a.warnings, ...b.warnings])];
+  return { ...a, passes: 2, findings, notes, warnings, summary: { ...a.summary, matched: Math.min(a.summary.matched, b.summary.matched), bug: count("bug"), confirm: count("confirm"), content: count("content"), approved: count("approved"), unstable: count("unstable") } };
+}
+
+function union(bs) {
+  const x = Math.min(...bs.map((b) => b.x)), y = Math.min(...bs.map((b) => b.y));
+  return { x, y, w: Math.max(...bs.map((b) => b.x + b.w)) - x, h: Math.max(...bs.map((b) => b.y + b.h)) - y };
+}

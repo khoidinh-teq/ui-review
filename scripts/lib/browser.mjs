@@ -1,0 +1,137 @@
+// Drives agent-browser. Every call uses a session of its own, never the shared default one.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { assertLocal, writeJson } from "./config.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const VERBS = new Set(["click", "dblclick", "hover", "focus", "fill", "type", "press", "wait", "scrollintoview", "scroll", "select", "check", "uncheck", "mouse"]);
+
+export function version() {
+  try { return execFileSync("agent-browser", ["--version"], { encoding: "utf8" }).trim(); } catch { return null; }
+}
+export function sessionName(root) {
+  return execFileSync("agent-browser", ["session", "id", "--scope", "worktree", "--prefix", "ui-review"], { cwd: root, encoding: "utf8" }).trim();
+}
+function ab(flags, args, { input, allowFail } = {}) {
+  const r = spawnSync("agent-browser", [...flags, "--json", ...args], { encoding: "utf8", input, maxBuffer: 1 << 28, timeout: 120000 });
+  let body = null;
+  try { body = JSON.parse(r.stdout); } catch { /* not JSON */ }
+  if (!allowFail && (r.status !== 0 || body?.success === false))
+    throw new Error(`agent-browser ${args[0]}: ${body?.error?.message || body?.error || r.stderr || r.stdout || r.error?.message}`);
+  return body?.data ?? null;
+}
+const evaluate = (flags, js) => ab(flags, ["eval", "--stdin"], { input: js })?.result;
+
+const SETTLE = `(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const st = document.createElement("style");
+  st.textContent = "*,*::before,*::after{transition:none!important;caret-color:transparent!important}";
+  document.head.append(st);
+  if (__SCROLL__) {
+    for (let i = 0, y = 0; i < 12 && y < document.documentElement.scrollHeight; i++, y += innerHeight) { scrollTo(0, y); await sleep(60); }
+    scrollTo(0, 0);
+  }
+  let last = "", same = 0;
+  for (let i = 0; i < 40 && same < 4; i++) {
+    const now = document.body.innerText.length + ":" + document.querySelectorAll("*").length + ":" + document.documentElement.scrollHeight;
+    same = now === last ? same + 1 : 0; last = now; await sleep(150);
+  }
+  await Promise.race([document.fonts.ready, sleep(3000)]);
+  for (const a of document.getAnimations()) { try { a.effect.getComputedTiming().iterations === Infinity ? a.pause() : a.finish(); } catch {} }
+  return same >= 4;
+})()`;
+
+const STRETCH = `(() => {
+  let n = 0;
+  for (const el of document.querySelectorAll(__SEL__)) {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) if (w.currentNode.data.trim().length > 1) { const t = w.currentNode.data.trim(); w.currentNode.data = Array(Math.max(5, Math.ceil(80 / (t.length + 1)))).fill(t).join(" "); n++; }
+  }
+  return n;
+})()`;
+
+/** Opens a visible window so the person can sign in. State is kept by agent-browser, outside the repo. */
+export function login(root, url) {
+  assertLocal(url);
+  const s = sessionName(root);
+  ab(["--session", s, "--restore", "--headed"], ["open", url]);
+  return { session: s, next: "Đăng nhập trong cửa sổ vừa mở, sau đó chạy: login --done" };
+}
+export function loginDone(root) {
+  const s = sessionName(root);
+  ab(["--session", s, "--restore"], ["close"]);
+  return { session: s, saved: true };
+}
+
+/** One screen, one width, one state: open, act, measure, screenshot. */
+export function capture(root, o) {
+  assertLocal(o.url);
+  if (o.attach && o.mock?.length) throw new Error("--mock không dùng được với --attach");
+  const base = sessionName(root);
+  // One browser per output folder, so several captures can run at the same time.
+  // --attach reuses a session already connected to the person's own browser; it is never closed here.
+  const session = o.attach || `${base}-${crypto.createHash("sha1").update(path.resolve(o.out)).digest("hex").slice(0, 6)}`;
+  fs.mkdirSync(o.out, { recursive: true });
+  const flags = o.attach ? ["--session", session] : ["--session", session, "--restore", base, "--restore-save", "never"];
+  const launch = [...flags];
+  let tmp;
+  if (o.mock?.length) {
+    tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ui-review-")), "mock.js");
+    fs.writeFileSync(tmp, fs.readFileSync(path.join(here, "mock-page.js"), "utf8").replace("__RULES__", () => JSON.stringify(o.mock)));
+    launch.push("--init-script", tmp);
+  }
+  const warnings = [];
+  try {
+    if (!o.attach) {
+      ab(["--session", session], ["close"], { allowFail: true });
+      ab(launch, ["open"]);
+    }
+    ab(flags, ["set", "viewport", String(o.width), String(o.height || 900), "1"]);
+    ab(flags, ["set", "media", o.dark ? "dark" : "light", "reduced-motion"]);
+    ab(flags, ["open", o.url]);
+    // A tab in the background does not paint, so the page would stay blank: bring this one to the front.
+    if (o.attach) {
+      const id = ab(flags, ["tab", "list"])?.tabs?.find((t) => t.active)?.tabId;
+      if (id) ab(flags, ["tab", id]);
+    }
+    if (!evaluate(flags, SETTLE.replace("__SCROLL__", "true"))) warnings.push("Trang chưa ổn định sau 6 giây, số đo có thể sai.");
+    for (const step of o.steps || []) {
+      const [verb, ...rest] = Array.isArray(step) ? step : step.split(/\s+(.*)/s).filter(Boolean);
+      if (!VERBS.has(verb)) throw new Error(`Bước không hỗ trợ: ${verb}`);
+      ab(flags, [verb, ...(verb === "mouse" && rest[0] ? rest[0].split(" ") : rest)]);
+    }
+    if (o.steps?.length) evaluate(flags, SETTLE.replace("__SCROLL__", "false"));
+    if (o.stretch) {
+      const n = evaluate(flags, STRETCH.replace("__SEL__", () => JSON.stringify(o.stretch)));
+      if (!n) warnings.push(`Không có chữ nào để kéo dài trong ${o.stretch}.`);
+    }
+    const js = fs.readFileSync(path.join(here, "measure-page.js"), "utf8")
+      .replace("__OPTIONS__", () => JSON.stringify({ root: o.root, matches: o.matches, column: o.column }));
+    const dom = evaluate(flags, js);
+    if (!dom || dom.error) throw new Error(dom?.error || "Không đo được trang");
+    const asked = new URL(o.url);
+    if (new URL(dom.url).pathname.replace(/\/$/, "") !== asked.pathname.replace(/\/$/, ""))
+      warnings.push(`Trang chuyển hướng sang ${dom.url}. Có thể cần đăng nhập lại.`);
+    if (o.mock?.length && !dom.mockHits) warnings.push("Không có request nào khớp mock, trạng thái này CHƯA được kiểm tra (có thể dữ liệu lấy ở server).");
+    if (dom.truncated) warnings.push("Trang quá nhiều phần tử, chỉ đo phần đầu. Hãy dùng --root.");
+    if (dom.unmatchedSelectors.length) warnings.push(`Selector ghép tay không còn đúng cho node: ${dom.unmatchedSelectors.join(", ")}`);
+    const shot = path.resolve(o.out, "actual.png");
+    ab(flags, o.root ? ["screenshot", o.root, shot] : ["screenshot", "--full", shot]);
+    let diff = null;
+    if (o.baseline && fs.existsSync(o.baseline)) {
+      const args = ["diff", "screenshot", "--baseline", path.resolve(o.baseline), "--output", path.resolve(o.out, "diff.png")];
+      diff = ab(flags, [...args, ...(o.root ? ["--selector", o.root] : ["--full"])], { allowFail: true });
+    }
+    dom.state = o.state || "default";
+    dom.warnings = warnings;
+    writeJson(path.join(o.out, "dom.json"), dom);
+    return { state: dom.state, elements: dom.nodes.length, problems: dom.problems, warnings, diff, out: o.out };
+  } finally {
+    if (!o.attach) ab(["--session", session], ["close"], { allowFail: true });
+    if (tmp) fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ui-review-local",
+  "owner": { "name": "ui-review" },
+  "description": "Plugin review UI theo design Figma",
+  "plugins": [{ "name": "ui-review", "source": "./", "description": "Review UI theo design Figma" }]
+}
