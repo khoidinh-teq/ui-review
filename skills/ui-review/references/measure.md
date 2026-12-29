@@ -14,6 +14,8 @@ This downloads the latest design, measures the page twice independently, keeps o
 
 A frame is done when nothing is `unstable`, there are no warnings, and every design element is either matched or confirmed from the screenshots to be missing. Otherwise add `matches` and measure again.
 
+Differences are split into new and old code by comparing the current branch with the branch it started from, which is named in the report. If that is the wrong branch, add `--base <branch>` (or `base` in the configuration). If the caller says which part of the page is new, pass `--new "<selector>"` instead. If the notes say that no UI file changed, tell the caller that old code could not be told apart.
+
 `design` and `capture` are single-pass versions, for trying things out or finding selectors. When the frame is a whole page, the width comes from the frame.
 
 If the frame is only part of a page (card, modal), add `--root "<selector>"` and set `--width` to the real page width. Choose the layer that carries the block's background and corner radius, usually the outermost one (`.ReactModal__Content` with react-modal), not the content layer inside it.
@@ -52,6 +54,7 @@ Open `design.png`, `actual.png`, and `diff.png`. Use `diff.png` only as a guide,
 - **`via: position` or `geometry`** is a guessed match; confirm it from the screenshots.
 - **Missing element:** look for it in the screenshot first. If it is there but was not matched, return its selector so it can be saved in `matches`, and measure that element separately.
 - **`confirm`:** open the component and look at its variants. If a variant fits the design and the code chose the wrong one, change it to `bug`. If the page overrides the component's style, that is also a `bug`. Otherwise keep `confirm` with 2-3 options.
+- **`existing`:** the element is drawn by files that did not change on this branch, so it already differed from the design. Still find the cause, but give no `category` unless it is a `false-positive`. If the cause is a line that did change (check with `git diff <base> -- <file>` or `git blame`), add `"age": "new"`; if a `bug` comes from lines that did not change, add `"age": "old"`.
 - **`content`:** leave sample data as it is. If a label, heading, or button has the wrong text, change it to `bug`.
 - **Design measurements are rounded to 1px**, so check 1-2px differences in nested frames in Figma.
 - **Letter spacing with two values** means Figma did not say whether the unit is px or %. Check the unit in Figma before concluding.
@@ -69,16 +72,18 @@ Write `OUT/verdicts.json`:
     "e5f6a7b8": { "category": "confirm", "note": "...", "options": ["Keep the component", "Add an md size"] },
     "0f1e2d3c": { "category": "false-positive", "note": "Specific reason" }
   },
-  "extra": [{ "title": "Icon", "property": "Wrong icon", "design": "...", "actual": "...", "severity": "medium", "file": "...", "line": 1, "frame": "12:34" }],
+  "extra": [{ "title": "Icon", "property": "Wrong icon", "design": "...", "actual": "...", "severity": "medium", "file": "...", "line": 1, "frame": "12:34", "selector": "<element in dom.json>", "layer": "<Figma node id>" }],
   "notTested": ["Error state: the data is fetched on the server"]
 }
 ```
+
+For `extra`, give `selector` (a `sel` from `dom.json`) and `layer` when you can: the report cuts the pictures from them.
 
 `category`: `bug`, `confirm`, `content`, `false-positive`. Dismissing a finding needs a reason that can be verified. If you are not sure, keep it and say so. Write all text in this file in English.
 
 ## 4. Write the report
 
-Run `UR report --dir OUT --title "<screen>"`.
+Run `UR report --dir OUT --title "<screen>"`. It lists old code in a table of its own and adds pictures of each difference, cut from the app and the design with the element marked. Open a few to check that the mark is in the right place.
 
 ## 5. Extra checks (only on request)
 

@@ -8,6 +8,7 @@ import * as browser from "./lib/browser.mjs";
 import { compare, confirmTwice } from "./lib/compare.mjs";
 import { findShared } from "./lib/shared.mjs";
 import { compareWidths } from "./lib/widths.mjs";
+import { codeAge } from "./lib/age.mjs";
 import { report } from "./lib/report.mjs";
 
 const USAGE = `ui-review <command>   (run in the project folder; writes only to .ui-review/)
@@ -23,6 +24,8 @@ const USAGE = `ui-review <command>   (run in the project folder; writes only to 
   capture  --url <url> --width <n> --out <dir> [--height n] [--state name] [--screen name]
            [--root selector] [--step "hover .btn"]... [--stretch selector] [--mock rules.json]
            [--attach session]            measure in a tab of an agent-browser session attached to the open Chrome
+           [--base branch]               code changed since this branch is new; differences in the rest are listed as old code
+           [--new selector]...           say which parts of the page are new instead of asking git
            [--dark]                      measure the page; compares if <dir> has design.json, else checks only for broken layout
   check    --frame <id|link> --url <url> --out <dir> [--width n] [--screen name] [capture options]
                                          check only the given frame: download the design, measure twice, keep matching results;
@@ -38,7 +41,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 const s = { type: "string" }, b = { type: "boolean" }, many = { type: "string", multiple: true };
 const main = async () => {
   if (!cmd || cmd === "help" || process.argv.includes("--help")) return console.log(USAGE);
-  const { values: o } = parseArgs({ args: rest, options: { node: s, out: s, url: s, done: b, width: s, height: s, state: s, screen: s, frame: many, root: s, step: many, stretch: s, mock: s, dark: b, attach: s, mode: s, min: s, max: s, desktop: s, widths: s, dir: s, title: s, project: s } });
+  const { values: o } = parseArgs({ args: rest, options: { node: s, out: s, url: s, done: b, width: s, height: s, state: s, screen: s, frame: many, root: s, step: many, stretch: s, mock: s, dark: b, attach: s, base: s, new: many, mode: s, min: s, max: s, desktop: s, widths: s, dir: s, title: s, project: s } });
   const need = (...ks) => ks.forEach((k) => { if (!o[k]) throw new Error(`Missing --${k}`); });
   const root = path.resolve(o.project || cfg.projectRoot());
   const config = cfg.loadConfig(root);
@@ -50,11 +53,12 @@ const main = async () => {
     return abs;
   };
 
+  const aged = () => ({ ...config, age: o.new ? { selectors: o.new } : codeAge(root, o.base || config?.base) });
   const shoot = (width, out, f = {}, screen = config?.screens?.find((x) => x.name === o.screen)) => {
     const l = config?.layout;
     if (l?.mode === "webview" && width < l.min) throw new Error(`${width}px is below the minimum supported width of ${l.min}px`);
     return browser.capture(root, {
-      attach: o.attach, url: o.url || f.url, width, height: Number(o.height) || f.height, out, state: o.state || f.state, root: o.root || f.root, steps: o.step || f.steps, stretch: o.stretch, dark: o.dark || f.dark,
+      attach: o.attach, url: o.url || f.url, width, height: Number(o.height) || f.height, out, state: o.state || f.state, root: o.root || f.root, steps: o.step || f.steps, stretch: o.stretch, dark: o.dark || f.dark, fresh: o.new,
       mock: o.mock ? cfg.readJson(path.resolve(root, o.mock)) : f.mock, matches: screen?.matches, baseline: fs.existsSync(path.join(out, "design.json")) ? path.join(out, "design.png") : null,
       column: l?.mode === "webview" && width > l.max ? { max: l.max, ignore: l.ignoreOutside } : undefined,
     });
@@ -93,7 +97,7 @@ const main = async () => {
       const manual = (sharedComponents || []).filter((c) => c.selector);
       const shared = found.sharedComponents.map((c) => ({ ...c, ...manual.find((m) => m.path === c.path) }));
       cfg.ensureDir(root);
-      cfg.writeJson(cfg.configPath(root), { baseUrl, tolerance, ...(layout && { layout: { ...config?.layout?.mode === layout.mode && config.layout, ...layout } }), sharedComponents: [...shared, ...manual.filter((m) => !shared.some((c) => c.path === m.path))], uiKitPrefixes: [...new Set([...(uiKitPrefixes || []), ...found.uiKitPrefixes])], screens, approvedDeviations });
+      cfg.writeJson(cfg.configPath(root), { baseUrl, tolerance, ...(config?.base && { base: config.base }), ...(layout && { layout: { ...config?.layout?.mode === layout.mode && config.layout, ...layout } }), sharedComponents: [...shared, ...manual.filter((m) => !shared.some((c) => c.path === m.path))], uiKitPrefixes: [...new Set([...(uiKitPrefixes || []), ...found.uiKitPrefixes])], screens, approvedDeviations });
       return print({ file: path.relative(root, cfg.configPath(root)), layout, sharedComponents: shared.length, top: shared.slice(0, 15).map((c) => c.name) });
     }
     case "frames": return print(await figma.listFrames());
@@ -107,13 +111,13 @@ const main = async () => {
         saveLayout(out, dom);
         return print({ ...r, compared: false });
       }
-      const c = compare(cfg.readJson(df), dom, config || {}, meta);
+      const c = compare(cfg.readJson(df), dom, aged(), meta);
       cfg.writeJson(path.join(out, "compare.json"), c);
       return print({ compared: true, summary: c.summary, warnings: c.warnings, notes: c.notes, problems: c.problems, file: path.relative(root, path.join(out, "compare.json")) });
     }
     case "check": { // only the frames that were asked for, never the rest of the screen's list
       need("frame", "out");
-      const done = [], screens = config?.screens || [];
+      const done = [], withAge = aged(), screens = config?.screens || [];
       for (const id of new Set(o.frame.map(figma.nodeIdOf))) {
         const screen = (o.screen ? screens.find((x) => x.name === o.screen) : null) || screens.find((x) => x.frames?.some((f) => f.nodeId === id)), f = screen?.frames?.find((x) => x.nodeId === id) || {};
         const name = o.screen || screen?.name || `frame-${id.replace(/\W/g, "-")}`, state = o.state || f.state || "default";
@@ -128,12 +132,12 @@ const main = async () => {
           const design = cfg.readJson(path.join(out, "design.json")), passes = [];
           for (const dir of [out, inside(path.join(out, "pass-2"))]) {
             shoot(width, dir, at, screen);
-            passes.push(compare(design, cfg.readJson(path.join(dir, "dom.json")), config || {}, { screen: name, state }));
+            passes.push(compare(design, cfg.readJson(path.join(dir, "dom.json")), withAge, { screen: name, state }));
           }
           const c = confirmTwice(...passes);
           cfg.writeJson(path.join(out, "compare.json"), c);
           remember(name, id, { url, width, frameWidth: frame.width, state, root: o.root ?? at.root, steps: o.step ?? at.steps, mock: o.mock ? cfg.readJson(path.resolve(root, o.mock)) : at.mock });
-          done.push({ frame: id, name: frame.name, width, state, summary: c.summary, warnings: c.warnings, notes: c.notes });
+          done.push({ frame: id, name: frame.name, width, state, summary: c.summary, warnings: c.warnings, notes: c.notes, age: c.age });
         } catch (e) {
           fs.rmSync(path.join(out, "compare.json"), { force: true });
           cfg.writeJson(path.join(out, "failed.json"), { screen: name, state, frame: { id }, error: e.message });
@@ -181,11 +185,11 @@ const main = async () => {
     case "compare": { // re-run matching without opening the browser
       need("out");
       const out = inside(o.out), dom = cfg.readJson(path.join(out, "dom.json"));
-      const c = compare(cfg.readJson(path.join(out, "design.json")), dom, config || {}, { screen: o.screen || path.basename(out), state: dom.state });
+      const c = compare(cfg.readJson(path.join(out, "design.json")), dom, aged(), { screen: o.screen || path.basename(out), state: dom.state });
       cfg.writeJson(path.join(out, "compare.json"), c);
       return print(c.summary);
     }
-    case "report": need("dir"); return print(report(inside(o.dir), o.title, config?.layout));
+    case "report": need("dir"); return print(report(inside(o.dir), o.title, config?.layout, root));
     default: throw new Error(`Unknown command: ${cmd}\n\n${USAGE}`);
   }
 };

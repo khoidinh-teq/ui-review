@@ -127,7 +127,7 @@ export function capture(root, o) {
       if (!n) warnings.push(`No text to lengthen in ${o.stretch}.`);
     }
     const js = fs.readFileSync(path.join(here, "measure-page.js"), "utf8")
-      .replace("__OPTIONS__", () => JSON.stringify({ root: o.root, matches: o.matches, column: o.column }));
+      .replace("__OPTIONS__", () => JSON.stringify({ root: o.root, matches: o.matches, column: o.column, fresh: o.fresh }));
     const dom = evaluate(flags, js);
     if (!dom || dom.error) throw new Error(dom?.error || "Could not measure the page");
     if (place(dom.url, o.url) !== asked) warnings.push(`The page redirected from ${asked} to ${place(dom.url, o.url)}. ${MOVED}`);
@@ -155,4 +155,36 @@ export function capture(root, o) {
     if (!o.attach) ab(["--session", session], ["close"], { allowFail: true });
     if (tmp) fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
   }
+}
+
+const DRAW = `(async () => {
+  const out = [];
+  for (const job of __JOBS__) {
+    const img = new Image();
+    img.src = "data:image/png;base64," + job.png;
+    await img.decode();
+    for (const c of job.cuts) {
+      const zoom = c.area.w <= 500 ? 2 : 1, cv = document.createElement("canvas"), g = cv.getContext("2d");
+      cv.width = c.area.w * zoom; cv.height = c.area.h * zoom;
+      g.scale(zoom, zoom);
+      g.drawImage(img, c.area.x, c.area.y, c.area.w, c.area.h, 0, 0, c.area.w, c.area.h);
+      g.strokeStyle = "#ff0033"; g.lineWidth = 1.5;
+      if (c.dashed) g.setLineDash([5, 4]);
+      const edge = (v, max) => Math.min(Math.max(v, 1), max - 1);
+      const x = edge(c.box.x - c.area.x - 3, c.area.w), y = edge(c.box.y - c.area.y - 3, c.area.h);
+      g.strokeRect(x, y, edge(c.box.x + c.box.w - c.area.x + 3, c.area.w) - x, edge(c.box.y + c.box.h - c.area.y + 3, c.area.h) - y);
+      out.push({ side: job.side, key: c.key, data: cv.toDataURL("image/png") });
+    }
+  }
+  return out;
+})()`;
+/** Draws in an empty page of a browser of its own, so nothing of the reviewed page is involved. */
+export function draw(root, jobs) {
+  const flags = ["--session", `${sessionName(root)}-draw`];
+  try {
+    ab(flags, ["open", "about:blank"]);
+    const got = evaluate(flags, DRAW.replace("__JOBS__", () => JSON.stringify(jobs)));
+    if (!Array.isArray(got)) throw new Error("the browser returned no pictures");
+    return got;
+  } finally { ab(flags, ["close"], { allowFail: true }); }
 }

@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { flattenDesign } from "./compare.mjs";
+import { cut } from "./shots.mjs";
 import { readJson, requiredWidths } from "./config.mjs";
 
 const SEV = { high: "High", medium: "Medium", low: "Low" };
@@ -7,7 +9,7 @@ const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
 const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.map(cell).join(" | ")} |`)].join("\n");
 
 /** Merges measurements with the agent's verdicts. Dismissed findings stay visible at the end. */
-export function report(dir, title, layout) {
+export function report(dir, title, layout, root) {
   const runs = [], across = [], failed = [];
   const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name === "compare.json" || e.name === "layout.json") runs.push({ dir: path.dirname(p), ...readJson(p) }); else if (e.name === "failed.json") failed.push(readJson(p)); else if (/^widths-.*\.json$/.test(e.name)) across.push(readJson(p)); } };
   walk(dir);
@@ -16,11 +18,16 @@ export function report(dir, title, layout) {
   const v = opt("verdicts.json", {});
   const verdicts = v.findings || {}, extra = v.extra || [];
   const all = [];
+  // A verdict says what is wrong; whether the code is old comes from git, unless the verdict corrects that too.
+  const kind = (was, j) => {
+    const c = was === "unstable" ? was : j.category || was, old = j.age ? j.age === "old" : was === "existing";
+    return old && (c === "bug" || c === "confirm") ? "existing" : !old && c === "existing" ? "bug" : c;
+  };
   for (const r of [...runs, ...across]) for (const f of r.findings || []) {
     const j = verdicts[f.id] || {};
-    all.push({ ...f, home: r, ...(j.severity && { severity: j.severity }), category: f.category === "unstable" ? "unstable" : j.category || f.category, where: j.file ? `${j.file}${j.line ? `:${j.line}` : ""}` : f.element?.source || null, comment: j.note || f.note, options: j.options || f.options, run: `${r.screen || "?"} · ${r.state || "default"} · ${(f.viewport || r.viewport)?.w}px` });
+    all.push({ ...f, home: r, ...(j.severity && { severity: j.severity }), category: kind(f.category, j), where: j.file ? `${j.file}${j.line ? `:${j.line}` : ""}` : f.element?.source || null, comment: j.note || f.note, options: j.options || f.options, run: `${r.screen || "?"} · ${r.state || "default"} · ${(f.viewport || r.viewport)?.w}px` });
   }
-  for (const [i, x] of extra.entries()) all.push({ home: runs.find((r) => r.frame && r.frame.id === x.frame), id: `A${i + 1}`, severity: "medium", category: "bug", run: x.screen || "", where: x.file ? `${x.file}${x.line ? `:${x.line}` : ""}` : null, comment: x.note, ...x });
+  for (const [i, x] of extra.entries()) all.push({ home: runs.find((r) => r.frame && r.frame.id === x.frame), id: `A${i + 1}`, severity: "medium", category: "bug", run: x.screen || "", where: x.file ? `${x.file}${x.line ? `:${x.line}` : ""}` : null, comment: x.note, ...x, category: kind(x.category || "bug", x) });
   const known = new Set(all.map((f) => f.id));
   const stray = Object.keys(verdicts).filter((k) => !known.has(k));
   const rank = { high: 0, medium: 1, low: 2 };
@@ -33,9 +40,9 @@ export function report(dir, title, layout) {
     }
     return [...groups.values()].sort((a, b) => rank[a.severity] - rank[b.severity]);
   };
-  const bugs = pick("bug"), confirm = pick("confirm"), content = pick("content"), approved = pick("approved"), unstable = pick("unstable"), dismissed = pick("false-positive");
+  const bugs = pick("bug"), confirm = pick("confirm"), content = pick("content"), existing = pick("existing"), approved = pick("approved"), unstable = pick("unstable"), dismissed = pick("false-positive");
   const problems = runs.flatMap((r) => (r.problems || []).map((p) => ({ ...p, run: `${r.screen || "?"} · ${r.state || "default"} · ${r.viewport?.w}px` })));
-  const KIND = { bug: "Bug", confirm: "To confirm", unstable: "Inconclusive", content: "Content" }, order = Object.keys(KIND);
+  const KIND = { bug: "Bug", confirm: "To confirm", unstable: "Inconclusive", existing: "Old code", content: "Content" }, order = Object.keys(KIND);
   const HEAD = ["ID", "Type", "Severity", "Element", "Property", "Design", "Actual", "Offset", "Cause and options", "Location"];
   const why = (f) => [f.comment, ...(f.options || []).map((o, i) => `${i + 1}) ${o}`)].filter(Boolean).join("<br>");
   const place = (f) => (f.where ? `\`${f.where}\`` : f.element ? `\`${f.element.selector}\`` : "");
@@ -43,8 +50,37 @@ export function report(dir, title, layout) {
   const differences = (list) => table(HEAD, list.sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || rank[a.severity] - rank[b.severity])
     .map((f) => [f.id, KIND[f.category], SEV[f.severity] || f.severity, f.node?.name || f.title || "", f.property || "", f.design || "", f.actual || "", off(f), why(f), place(f)]));
 
+  const TYPES = ["bug", "confirm", "unstable", "existing"], LIMIT = 40;
+  /** One row per element, with all of its differences, cut out of both screenshots. */
+  const pictures = (r, list) => {
+    if (!root) return [];
+    const nodes = fs.existsSync(path.join(r.dir, "dom.json")) ? readJson(path.join(r.dir, "dom.json")).nodes : [];
+    // The screenshot starts at the measured block, or at the top of the page when the whole page is measured.
+    const o = r.origin || { x: 0, y: 0 }, move = (b, k) => b && { ...b, x: b.x + k * o.x, y: b.y + k * o.y };
+    const at = (f) => (f.element ? move(f.element.box, o.whole ? 1 : 0) : move(nodes.find((n) => n.sel === f.selector)?.box, o.whole ? 0 : -1));
+    const layers = list.some((f) => f.layer) && fs.existsSync(path.join(r.dir, "design.json")) ? flattenDesign(readJson(path.join(r.dir, "design.json")).tree) : [];
+    const drawn = (f) => f.node?.box || layers.find((d) => d.id === f.layer)?.box;
+    const groups = new Map();
+    for (const f of list.filter((x) => TYPES.includes(x.category))) {
+      const box = at(f), k = f.element?.selector || f.selector || f.node?.id || f.id;
+      if (!groups.has(k)) groups.set(k, { key: String(f.id).replace(/\W/g, ""), app: f.element?.outOfView ? null : box || drawn(f), design: drawn(f), missing: !box, found: [] });
+      groups.get(k).found.push(f);
+    }
+    if (!groups.size) return [];
+    const items = [...groups.values()].slice(0, LIMIT);
+    let files;
+    try { files = cut(root, r.dir, items); } catch (e) { return [`_The pictures of the differences could not be made: ${e.message}_`, ""]; }
+    const img = (f, l) => (f ? `![${l}](${path.relative(dir, f).split(path.sep).map(encodeURIComponent).join("/")})` : "");
+    shots += files.size;
+    return ["#### Where the differences are", "", "The red box marks the element. A dashed box shows about where a missing element should be.", "",
+      table(["Difference", "App", "Design"], items.map((it) => {
+        const got = files.get(it.key);
+        return [it.found.map((f) => `**${f.id}** ${KIND[f.category]}<br>${f.node?.name || f.title || ""}: ${f.property}<br>${f.design} → ${f.actual}`).join("<br><br>"), img(got?.app, "App") || (it.found[0].element?.outOfView ? "_Scrolled out of view in the screenshot_" : "_Not in the screenshot_"), img(got?.design, "Design")];
+      })), "", ...(groups.size > LIMIT ? [`_${groups.size - LIMIT} more elements have no picture here._`, ""] : [])];
+  };
+  let shots = 0;
   const out = [`# UI review: ${title || path.basename(dir)}`, "", `Date: ${new Date().toLocaleString("en-GB")}`, "",
-    table(["Type", "Count"], [["UI bugs", bugs.length], ["Broken layout", problems.length], ["To confirm", confirm.length], ["Inconclusive (the two passes differ)", unstable.length], ["Content differences (may be sample data)", content.length], ["Previously approved", approved.length]]), ""];
+    table(["Type", "Count"], [["UI bugs", bugs.length], ["Broken layout", problems.length], ["To confirm", confirm.length], ["Old code that differs from the design", existing.length], ["Inconclusive (the two passes differ)", unstable.length], ["Content differences (may be sample data)", content.length], ["Previously approved", approved.length]]), ""];
   if (v.summary) out.push(v.summary, "");
   // Once widths were asked for, every supported width gets a row, so one that failed cannot pass unnoticed.
   const LABEL = { min: "smallest", max: "largest", desktop: "desktop" }, need = across.length ? requiredWidths(layout) : [], missing = [], scope = [];
@@ -69,8 +105,11 @@ export function report(dir, title, layout) {
   const framed = runs.filter((r) => r.summary), open = (f) => order.includes(f.category);
   if (!framed.length) out.push("_No frame was compared with the design._", "");
   for (const r of framed) {
-    const list = all.filter((f) => f.home === r && open(f));
+    const mine = all.filter((f) => f.home === r && open(f)), list = mine.filter((f) => f.category !== "existing"), old = mine.filter((f) => f.category === "existing");
     out.push(`### ${r.screen} · ${r.state || "default"} · ${r.viewport?.w}px${r.frame ? ` · frame ${r.frame.name} (${r.frame.id})` : ""}`, "", list.length ? differences(list) : `_No differences found in the ${r.summary.matched}/${r.summary.total} elements that were matched._`, "");
+    if (r.age) out.push(r.age.selectors ? `New parts of the page, as given: ${r.age.selectors.map((x) => `\`${x}\``).join(", ")}. Everything else is old code.` : `New code is what changed since \`${r.age.base}\` (${r.age.files} UI files).`, "");
+    if (old.length) out.push("#### Old code", "", "These parts were not changed on this branch, so they already differed from the design.", "", differences(old), "");
+    out.push(...pictures(r, [...list, ...old]));
   }
   const loose = all.filter((f) => !framed.includes(f.home) && open(f));
   if (loose.length) out.push("## Differences between widths and other findings", "", differences(loose), "");
@@ -86,5 +125,5 @@ export function report(dir, title, layout) {
   }
   const file = path.join(dir, "report.md");
   fs.writeFileSync(file, out.join("\n").replace(/\n{3,}/g, "\n\n"));
-  return { file, notChecked: missing, unstable: unstable.length, bugs: bugs.length, layoutProblems: problems.length, confirm: confirm.length, content: content.length, dismissed: dismissed.length, ...(stray.length && { warning: `verdicts.json has unknown ids: ${stray.join(", ")}` }) };
+  return { file, notChecked: missing, unstable: unstable.length, bugs: bugs.length, layoutProblems: problems.length, confirm: confirm.length, oldCode: existing.length, pictures: shots, content: content.length, dismissed: dismissed.length, ...(stray.length && { warning: `verdicts.json has unknown ids: ${stray.join(", ")}` }) };
 }
