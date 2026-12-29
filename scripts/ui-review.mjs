@@ -128,7 +128,7 @@ const main = async () => {
           fs.rmSync(path.join(out, "failed.json"), { force: true });
           const frame = await figma.fetchDesign(id, out), width = Number(o.width) || f.viewport || screen?.viewport || frame.width;
           const design = cfg.readJson(path.join(out, "design.json")), passes = [];
-          for (const dir of [out, inside(path.join(out, "lan-2"))]) {
+          for (const dir of [out, inside(path.join(out, "pass-2"))]) {
             shoot(width, dir, at, screen);
             passes.push(compare(design, cfg.readJson(path.join(dir, "dom.json")), config || {}, { screen: name, state }));
           }
