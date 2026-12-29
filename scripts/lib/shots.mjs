@@ -18,9 +18,9 @@ export function pngSize(file) {
 }
 
 /** items: [{ key, app, design, missing }] with boxes in screenshot pixels. Returns key -> { app, design } file paths. */
-export function cut(root, dir, items) {
-  const files = { app: path.join(dir, "actual.png"), design: path.join(dir, "design.png") }, out = new Map(), jobs = [];
-  for (const side of ["app", "design"]) {
+export function cut(root, dir, items, files = { app: path.join(dir, "actual.png"), design: path.join(dir, "design.png") }, folder = "diffs") {
+  const out = new Map(), jobs = [];
+  for (const side of Object.keys(files)) {
     if (!fs.existsSync(files[side])) continue;
     const pic = pngSize(files[side]), cuts = [];
     for (const it of items) {
@@ -30,7 +30,7 @@ export function cut(root, dir, items) {
     if (cuts.length) jobs.push({ side, png: fs.readFileSync(files[side]).toString("base64"), cuts });
   }
   if (!jobs.length) return out;
-  const to = path.join(dir, "diffs");
+  const to = path.join(dir, folder);
   fs.rmSync(to, { recursive: true, force: true });
   fs.mkdirSync(to, { recursive: true });
   for (const { side, key, data } of draw(root, jobs)) {

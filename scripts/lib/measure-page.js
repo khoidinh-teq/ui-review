@@ -97,6 +97,7 @@
     }
     return parts.join(" > ");
   };
+  window.__uiReviewSelector = selector; // for text-page.js
 
   const sx = scrollX, sy = scrollY;
   const box = (r) => ({ x: r2(r.left + sx), y: r2(r.top + sy), w: r2(r.width), h: r2(r.height) });
@@ -140,6 +141,29 @@
       if (/^inline-|^none$/.test(c.display) || /absolute|fixed/.test(c.position) || c.float !== "none") break;
     }
     return [...set].join(" ") || "none";
+  };
+  /** Whether part of the text is replaced with an ellipsis. */
+  const shortened = (el) => {
+    for (let e = el, k = 0; e && k < 3; e = e.parentElement, k++) {
+      const c = getComputedStyle(e);
+      if (c.webkitLineClamp !== "none" ? e.scrollHeight - e.clientHeight > 2 : c.textOverflow === "ellipsis" && c.overflowX !== "visible" && e.scrollWidth - e.clientWidth > 1) return true;
+      if (c.display !== "inline") break;
+    }
+    return false;
+  };
+  /** The text of each line as the browser breaks it. */
+  const lineTexts = (el) => {
+    const out = [], w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), r = document.createRange();
+    let last = null;
+    while (w.nextNode()) for (let i = 0; i < w.currentNode.length; i++) {
+      r.setStart(w.currentNode, i); r.setEnd(w.currentNode, i + 1);
+      const q = r.getClientRects()[0];
+      if (!q || q.width < 0.1) continue;
+      const mid = q.top + q.height / 2;
+      if (last === null || mid - last > q.height / 2) { out.push(""); last = mid; }
+      out[out.length - 1] += w.currentNode.data[i];
+    }
+    return out.map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean);
   };
   let pseudoSkipped = 0;
   // Decorations drawn with ::before and ::after. The browser gives no box for them, but an absolutely
@@ -208,7 +232,8 @@
           if (!isField) {
             const range = document.createRange();
             range.selectNodeContents(el);
-            const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
+            // Lines beyond a line clamp are still laid out, below the box.
+            const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5 && (cs.webkitLineClamp === "none" || (r.top + r.bottom) / 2 < rect.bottom));
             if (rects.length) {
               const lines = [];
               for (const r of rects) {
@@ -225,6 +250,7 @@
               const exact = cs.display !== "inline" && Math.abs(rect.height - pt - pb - h) < 1;
               n.textBox = { x: r2(left + sx), y: r2((exact ? rect.top + pt : mid - h / 2) + sy), w: r2(right - left), h: r2(h) };
               n.lines = lines.length;
+              if (n.lines > 1 && text.length <= 500) n.lineTexts = lineTexts(el);
               // What "normal" comes to: the glyph box, and the content box when it holds only this text.
               if (!lh) n.font.normal = [r2(h / lines.length), ...(cs.display !== "inline" && !el.children.length ? [r2((rect.height - pt - pb) / lines.length)] : [])];
             }
@@ -237,12 +263,7 @@
             const free = room - w, x = /right|end/.test(cs.textAlign) ? free : cs.textAlign === "center" ? free / 2 : 0;
             n.textBox = { x: r2(rect.left + at("Left") + x + sx), y: r2(rect.top + at("Top") + (rect.height - at("Top") - at("Bottom") - h) / 2 + sy), w: r2(w), h: r2(h) };
           }
-          const clipX = el.scrollWidth - el.clientWidth > 1 && cs.overflowX !== "visible" && !/auto|scroll/.test(cs.overflowX);
-          const clipY = el.scrollHeight - el.clientHeight > 2 && /hidden|clip/.test(cs.overflowY);
-          if (!isField && (clipX || clipY) && cs.textOverflow !== "ellipsis" && cs.webkitLineClamp === "none")
-            problems.push({ type: "text-clipped", sel: n.sel, detail: `Text is cut off: "${text.slice(0, 60)}"` });
-          if (!isField && cs.overflowX === "visible" && n.textBox && n.textBox.w - rect.width > 2 && cs.display !== "inline")
-            problems.push({ type: "text-overflow", sel: n.sel, detail: `Text overflows its box by ${Math.round(n.textBox.w - rect.width)}px: "${text.slice(0, 60)}"` });
+          if (!isField && shortened(el)) n.shortened = true;
         }
       }
       paintOf(n, cs, rect.width);

@@ -6,6 +6,8 @@ A Claude Code plugin that compares a UI running on localhost with its Figma desi
 
 - **Design:** size, spacing, corner radius, borders, shadows, colors, opacity, font, font size, line height, number of lines, and missing elements. Extra text, icons, and images are listed too. Sizes may differ by up to 1px; colors and fonts must match. Every frame is measured twice, and the report has a separate table for each frame.
 - **Scope:** only the frames you provide.
+- **Text:** text that is cut off, runs out of its box or the card around it, or covers something else; text cut short with "..." where the design shows all of it; line breaks typed in the design.
+- **Longer text:** each text that comes from data is made longer, one at a time, to find what other data would break. This is a separate table in the report. Labels written in the code are left out.
 - **Widths (on request):** for responsive sites, broken layout at each width. For webview projects, also that on desktop the content column has the right width, is centered, has nothing outside it, and looks the same as on a phone.
 - **States (from the frame, or on request):** hover, focus, modal, loading, error, empty, long text. Without a design, only broken layout is checked.
 - **Old and new code:** differences in parts that were not changed on the current git branch are listed as "Old code", apart from the bugs of the current work.
@@ -108,6 +110,8 @@ Clone the repository and use the path to your clone in `/plugin marketplace add`
 - Gradients, image content, and icon shapes are checked by looking at screenshots, not by measuring.
 - The Figma bridge does not provide shadow opacity, border widths that differ per side, or text with several colors in one font style. The report notes where this applies.
 - Old and new code are told apart by file: an old part of a file that was changed counts as new. The agent checks the lines behind each bug. Elements that cannot be traced to a file stay bugs.
+- Figma does not say where text wraps by itself, so the agent compares those line breaks in the screenshots.
+- Longer text is tried on text that is already on the page, except dates and times. Numbers are tried with a larger amount, and only addresses, links, and single words are also tried as one long word. Layout that JavaScript adjusts to its content is not updated during the trial. For a list, one row of each kind is tried.
 - Lines thinner than 1px in the design (hairlines) arrive as 1px; compare them in the screenshots.
 - Layers completely covered by an opaque layer are left out, and the report counts them.
 - `::before` and `::after` are measured only when absolutely positioned and not rotated; the report counts the others.

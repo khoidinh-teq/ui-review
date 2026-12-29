@@ -335,6 +335,7 @@ export function compare(designData, domData, config = {}, meta = {}) {
     faded.add(d.i);
     return [want, got];
   };
+  const lineBreaks = [];
   const boxed = new Set([...m].filter(([i]) => design[i].kind !== "text").map(([, x]) => x.el.i));
   /** The design draws nothing here, but the page may paint a background. */
   const extraBackground = (d, el) => {
@@ -412,6 +413,13 @@ export function compare(designData, domData, config = {}, meta = {}) {
       if (el.lines && r.fontSize && hit.via === "text") {
         const lines = Math.max(1, Math.round(d.box.h / (lh || r.fontSize * 1.21)));
         if (lines !== el.lines && /WIDTH_AND_HEIGHT|HEIGHT/.test(r.textAutoResize || "HEIGHT")) add(d, el, "Text lines", String(lines), String(el.lines));
+        else if (el.lineTexts && norm(el.text) === d.text) {
+          // Figma gives only the breaks that were typed; where it wraps by itself is seen in the picture alone.
+          const typed = String(r.content).split(/[\n\u2028]/).map(norm).filter(Boolean), bare = (s) => s.replace(/\s/g, "");
+          if (typed.length === lines && el.lineTexts.length === lines) { if (typed.some((s, k) => bare(s) !== bare(el.lineTexts[k]))) add(d, el, "Line breaks", typed.join(" ⏎ ").slice(0, 160), el.lineTexts.join(" ⏎ ").slice(0, 160)); }
+          else lineBreaks.push({ node: d.id, name: d.name, selector: el.sel, lines: el.lineTexts });
+        }
+        if (el.shortened && norm(el.text) === d.text && !(r.textTruncation && r.textTruncation !== "DISABLED")) add(d, el, "Shortened text", "shown in full", "cut short with an ellipsis");
       }
       continue;
     }
@@ -607,6 +615,9 @@ export function compare(designData, domData, config = {}, meta = {}) {
     findings.push({ id: crypto.createHash("sha1").update([meta.screen, meta.state, n.sel, "extra"].join("|")).digest("hex").slice(0, 8), category: "content", severity: "low", property: "Extra element", design: "none", actual: `Icon or image ${Math.round(n.box.w)}×${Math.round(n.box.h)}`, delta: null, node: { name: n.tag }, element: { selector: n.sel, box: n.box, source: n.source, owners: n.owners?.slice(0, 4) }, note: "On the page but not matched to the design. Check the screenshots." });
   if (pictures.length > 10) notes.push(`The page has ${pictures.length} icons or images that are not in the design; the table lists only the first 10.`);
   if (extras.length > 10) notes.push(`The page has ${extras.length} pieces of text that are not in the design; the table lists only the first 10.`);
+  if (lineBreaks.length) notes.push(`${lineBreaks.length} text(s) wrap over several lines. Figma does not say where they break, so compare the line breaks in the screenshots.`);
+  const long = domData.longText && { ...domData.longText, found: domData.longText.found.map((f) => ({ id: crypto.createHash("sha1").update([meta.screen, meta.state, f.sel, "long"].join("|")).digest("hex").slice(0, 8), ...f, age: age ? ageOf(dom.find((n) => n.sel === f.sel), dom, age, config.sharedComponents) : null })) };
+  if (long?.skipped) notes.push(`${long.skipped} text(s) were not tried with longer content, because the page has too many.`);
   const rank = { high: 0, medium: 1, low: 2 };
   findings.sort((a, b) => rank[a.severity] - rank[b.severity]);
   const count = (c) => findings.filter((f) => f.category === c).length;
@@ -615,7 +626,7 @@ export function compare(designData, domData, config = {}, meta = {}) {
   return {
     ...meta, ...(age && { age: age.selectors ? { selectors: age.selectors } : { base: age.base, files: age.files } }), frame: { id: designData.tree.id, name: designData.tree.name }, passes: 1, viewport: domData.viewport, origin: domData.root && { x: domData.root.x, y: domData.root.y, whole: !!domData.whole }, url: domData.url,
     summary: { bug: count("bug"), existing: count("existing"), confirm: count("confirm"), content: count("content"), approved: count("approved"), matched: visible.filter((d) => m.has(d.i)).length, total: visible.length },
-    warnings: domData.warnings || [], notes, problems: domData.problems || [], findings, extras: extras.slice(0, 30),
+    warnings: domData.warnings || [], notes, problems: domData.problems || [], findings, extras: extras.slice(0, 30), lineBreaks, ...(long && { longText: long }),
   };
 }
 
