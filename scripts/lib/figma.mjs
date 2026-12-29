@@ -6,7 +6,7 @@ import { writeJson } from "./config.mjs";
 
 const READ_ONLY = new Set(["get_selection", "get_design", "get_page_nodes", "screenshot", "get_variables", "get_styles", "get_component_map"]);
 const FIRST = Number(process.env.FIGMA_MCP_PORT || 38451);
-const HELP = "Trong Figma Desktop: Plugins → Development → Figma UI MCP Bridge → Run";
+const HELP = "In Figma Desktop: Plugins → Development → Figma UI MCP Bridge → Run";
 
 export async function findBridge() {
   let running = null;
@@ -24,10 +24,10 @@ export async function findBridge() {
 }
 
 async function call(operation, params = {}) {
-  if (!READ_ONLY.has(operation)) throw new Error(`Thao tác ${operation} không được phép: agent chỉ đọc Figma`);
+  if (!READ_ONLY.has(operation)) throw new Error(`Operation ${operation} is not allowed: Figma is read-only here`);
   const b = await findBridge();
-  if (!b) throw new Error("Không thấy Figma UI MCP Bridge. Cần một phiên Claude đang bật MCP figma-ui-mcp.");
-  if (!b.connected) throw new Error(`Plugin Figma chưa kết nối. ${HELP}`);
+  if (!b) throw new Error("Figma UI MCP Bridge not found. A Claude session with the figma-ui-mcp MCP server must be running.");
+  if (!b.connected) throw new Error(`The Figma plugin is not connected. ${HELP}`);
   const r = await fetch(`http://127.0.0.1:${b.port}/exec`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ operation, params }), signal: AbortSignal.timeout(120000),
@@ -40,7 +40,7 @@ async function call(operation, params = {}) {
 /** Accepts "12:34", "12-34" or a figma.com link with ?node-id=. */
 export function nodeIdOf(input) {
   const raw = /^https?:/.test(input) ? new URL(input).searchParams.get("node-id") : input;
-  if (!raw) throw new Error("Link Figma không có node-id. Hãy chọn đúng frame rồi copy link.");
+  if (!raw) throw new Error("The Figma link has no node-id. Select the frame, then copy its link.");
   return raw.includes(":") ? raw : raw.replace(/-/g, ":");
 }
 
@@ -56,12 +56,12 @@ export async function listFrames() {
 export async function fetchDesign(input, out) {
   const id = nodeIdOf(input);
   const data = await call("get_design", { id, depth: "full", detail: "full" });
-  if (!data?.tree) throw new Error("Bridge không trả về cây design");
+  if (!data?.tree) throw new Error("The bridge returned no design tree");
   writeJson(path.join(out, "design.json"), data);
   // A reference picture for comparison only. Asset export is never used.
   const img = await call("screenshot", { id, scale: 1 });
   // The bridge falls back to another frame when the node is not on the open page.
-  if (img.nodeId !== id) throw new Error("Frame không nằm ở trang đang mở trong Figma. Hãy mở đúng trang rồi chạy lại.");
+  if (img.nodeId !== id) throw new Error("The frame is not on the page that is open in Figma. Open the right page and run this again.");
   fs.writeFileSync(path.join(out, "design.png"), Buffer.from(img.dataUrl.split(",")[1], "base64"));
   const { name, type, width, height } = data.tree;
   return { id, name, type, width, height, out };

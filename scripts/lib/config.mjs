@@ -34,9 +34,9 @@ export function requiredWidths(layout) {
   return (layout?.widths || []).map((w) => ({ w, kind: "extra" }));
 }
 export function checkLayout(l) {
-  if (!l) throw new Error('Chưa khai báo "layout" trong .ui-review/config.json. Chạy: init --mode webview --min 360 --max 430 --desktop 1280, hoặc init --mode responsive --widths 375,768,1440');
+  if (!l) throw new Error('"layout" is not set in .ui-review/config.json. Run: init --mode webview --min 360 --max 430 --desktop 1280, or init --mode responsive --widths 375,768,1440');
   const ok = l.mode === "webview" ? l.min > 0 && l.max >= l.min && (!l.desktop || l.desktop > l.max) : l.mode === "responsive" && l.widths?.length && l.widths.every((w) => w > 0);
-  if (!ok) throw new Error(`"layout" không hợp lệ: ${JSON.stringify(l)}`);
+  if (!ok) throw new Error(`Invalid "layout": ${JSON.stringify(l)}`);
   return l;
 }
 
@@ -44,7 +44,7 @@ const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\]|.+\.localhost|.+\.test)$/;
 export function assertLocal(url) {
   const u = new URL(url);
   if (!/^https?:$/.test(u.protocol) || !LOCAL.test(u.hostname))
-    throw new Error(`Chỉ chạy trên localhost, không mở ${u.origin}`);
+    throw new Error(`Only localhost is allowed; will not open ${u.origin}`);
   return url;
 }
 

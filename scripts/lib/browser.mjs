@@ -59,7 +59,7 @@ export function login(root, url) {
   assertLocal(url);
   const s = sessionName(root);
   ab(["--session", s, "--restore", "--headed"], ["open", url]);
-  return { session: s, next: "Đăng nhập trong cửa sổ vừa mở, sau đó chạy: login --done" };
+  return { session: s, next: "Sign in in the window that just opened, then run: login --done" };
 }
 export function loginDone(root) {
   const s = sessionName(root);
@@ -70,7 +70,7 @@ export function loginDone(root) {
 /** One screen, one width, one state: open, act, measure, screenshot. */
 export function capture(root, o) {
   assertLocal(o.url);
-  if (o.attach && o.mock?.length) throw new Error("--mock không dùng được với --attach");
+  if (o.attach && o.mock?.length) throw new Error("--mock cannot be used with --attach");
   const base = sessionName(root);
   // One browser per output folder, so several captures can run at the same time.
   // --attach reuses a session already connected to the person's own browser; it is never closed here.
@@ -98,27 +98,27 @@ export function capture(root, o) {
       const id = ab(flags, ["tab", "list"])?.tabs?.find((t) => t.active)?.tabId;
       if (id) ab(flags, ["tab", id]);
     }
-    if (!evaluate(flags, SETTLE.replace("__SCROLL__", "true"))) warnings.push("Trang chưa ổn định sau 6 giây, số đo có thể sai.");
+    if (!evaluate(flags, SETTLE.replace("__SCROLL__", "true"))) warnings.push("The page was still changing after 6 seconds, so measurements may be wrong.");
     for (const step of o.steps || []) {
       const [verb, ...rest] = Array.isArray(step) ? step : step.split(/\s+(.*)/s).filter(Boolean);
-      if (!VERBS.has(verb)) throw new Error(`Bước không hỗ trợ: ${verb}`);
+      if (!VERBS.has(verb)) throw new Error(`Unsupported step: ${verb}`);
       ab(flags, [verb, ...(verb === "mouse" && rest[0] ? rest[0].split(" ") : rest)]);
     }
     if (o.steps?.length) evaluate(flags, SETTLE.replace("__SCROLL__", "false"));
     if (o.stretch) {
       const n = evaluate(flags, STRETCH.replace("__SEL__", () => JSON.stringify(o.stretch)));
-      if (!n) warnings.push(`Không có chữ nào để kéo dài trong ${o.stretch}.`);
+      if (!n) warnings.push(`No text to lengthen in ${o.stretch}.`);
     }
     const js = fs.readFileSync(path.join(here, "measure-page.js"), "utf8")
       .replace("__OPTIONS__", () => JSON.stringify({ root: o.root, matches: o.matches, column: o.column }));
     const dom = evaluate(flags, js);
-    if (!dom || dom.error) throw new Error(dom?.error || "Không đo được trang");
+    if (!dom || dom.error) throw new Error(dom?.error || "Could not measure the page");
     const asked = new URL(o.url);
     if (new URL(dom.url).pathname.replace(/\/$/, "") !== asked.pathname.replace(/\/$/, ""))
-      warnings.push(`Trang chuyển hướng sang ${dom.url}. Có thể cần đăng nhập lại.`);
-    if (o.mock?.length && !dom.mockHits) warnings.push("Không có request nào khớp mock, trạng thái này CHƯA được kiểm tra (có thể dữ liệu lấy ở server).");
-    if (dom.truncated) warnings.push("Trang quá nhiều phần tử, chỉ đo phần đầu. Hãy dùng --root.");
-    if (dom.unmatchedSelectors.length) warnings.push(`Selector ghép tay không còn đúng cho node: ${dom.unmatchedSelectors.join(", ")}`);
+      warnings.push(`The page redirected to ${dom.url}. You may need to sign in again.`);
+    if (o.mock?.length && !dom.mockHits) warnings.push("No request matched the mock, so this state was NOT checked (the data may be fetched on the server).");
+    if (dom.truncated) warnings.push("The page has too many elements, so only the first part was measured. Use --root.");
+    if (dom.unmatchedSelectors.length) warnings.push(`Manual selectors no longer match for nodes: ${dom.unmatchedSelectors.join(", ")}`);
     const shot = path.resolve(o.out, "actual.png");
     ab(flags, o.root ? ["screenshot", o.root, shot] : ["screenshot", "--full", shot]);
     let diff = null;

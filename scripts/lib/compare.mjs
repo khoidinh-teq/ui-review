@@ -210,8 +210,8 @@ export function compare(designData, domData, config = {}, meta = {}) {
 
   const root = design[0], rootEl = m.get(0).el;
   if (Math.abs(root.box.w - rootEl.box.w) > tol)
-    notes.push(`Chiều rộng khung design là ${root.box.w}px nhưng vùng đo là ${rootEl.box.w}px. Hãy đặt viewport hoặc --root cho khớp trước khi tin các số đo.`);
-  if (design.some((d) => d.raw.childCount && !d.raw.children)) notes.push("Cây design bị cắt bớt ở vài nhánh sâu.");
+    notes.push(`The design frame is ${root.box.w}px wide but the measured area is ${rootEl.box.w}px. Set the viewport or --root to match before trusting the measurements.`);
+  if (design.some((d) => d.raw.childCount && !d.raw.children)) notes.push("The design tree was cut off in some deep branches.");
 
   const bgUnder = (i) => { for (let n = dom[i]; n; n = dom[n.p]) if (n.bg?.[3] > 0) return n.bg[3] < 1 && n.p >= 0 ? over(n.bg, bgUnder(n.p)) : n.bg; return [255, 255, 255, 1]; };
   const looksSame = (a, b, base) => sameColor(a, b) || ((a[3] < 1 || b[3] < 1) && sameColor(over(a, base), over(b, base)));
@@ -253,40 +253,40 @@ export function compare(designData, domData, config = {}, meta = {}) {
     const { el } = hit, r = d.raw;
     if (d.kind === "text") {
       const f = el.font;
-      if (hit.via === "position") add(d, el, "Nội dung chữ", d.text.slice(0, 120), el.text.slice(0, 120), { category: "content", severity: "low", note: "Ghép theo vị trí. Có thể chỉ là dữ liệu mẫu." });
-      else if (norm(el.text) !== d.text) add(d, el, "Chữ hoa/thường", d.text.slice(0, 120), el.text.slice(0, 120), { severity: "low" });
+      if (hit.via === "position") add(d, el, "Text content", d.text.slice(0, 120), el.text.slice(0, 120), { category: "content", severity: "low", note: "Matched by position. This may just be sample data." });
+      else if (norm(el.text) !== d.text) add(d, el, "Letter case", d.text.slice(0, 120), el.text.slice(0, 120), { severity: "low" });
       if (!f) continue;
       const mixed = r.mixedStyles || {};
       if (r.fontFamily && !mixed.font) {
         if (compact(r.fontFamily) !== familyOf(f.family)) add(d, el, "Font", r.fontFamily, f.family, { severity: "high" });
-        else if (!f.available) add(d, el, "Font", r.fontFamily, `${f.family} (khai báo nhưng không tải được)`, { severity: "high" });
+        else if (!f.available) add(d, el, "Font", r.fontFamily, `${f.family} (declared but failed to load)`, { severity: "high" });
         const w = weightOf(r.fontWeight);
-        if (w !== f.weight) add(d, el, "Độ đậm chữ", String(w), String(f.weight));
+        if (w !== f.weight) add(d, el, "Font weight", String(w), String(f.weight));
       }
-      if (r.fontSize && !mixed.fontSize && Math.abs(r.fontSize - f.size) > 0.1) add(d, el, "Cỡ chữ", px(r.fontSize), px(f.size), { severity: Math.abs(r.fontSize - f.size) > 2 ? "high" : "medium" });
+      if (r.fontSize && !mixed.fontSize && Math.abs(r.fontSize - f.size) > 0.1) add(d, el, "Font size", px(r.fontSize), px(f.size), { severity: Math.abs(r.fontSize - f.size) > 2 ? "high" : "medium" });
       const lh = typeof r.lineHeight === "number" ? r.lineHeight : /%$/.test(r.lineHeight || "") ? (parseFloat(r.lineHeight) / 100) * r.fontSize : null;
-      if (lh && f.lineHeight && Math.abs(lh - f.lineHeight) > 0.6) add(d, el, "Line-height", px(lh), px(f.lineHeight), { delta: f.lineHeight - lh });
+      if (lh && f.lineHeight && Math.abs(lh - f.lineHeight) > 0.6) add(d, el, "Line height", px(lh), px(f.lineHeight), { delta: f.lineHeight - lh });
       const ls = r.letterSpacing || 0, want = !mixed.letterSpacing && r.fontSize ? spacingOf(ls, r.fontSize) : null;
       if (want && !want.some((v) => Math.abs(v - (f.spacing || 0)) <= 0.02))
-        add(d, el, "Letter-spacing", want.length > 1 ? `${px(want[0])} hoặc ${px(want[1])} (Figma không cho biết px hay %)` : px(want[0]), px(f.spacing || 0), { severity: "low", delta: want.length > 1 ? undefined : (f.spacing || 0) - want[0] });
+        add(d, el, "Letter spacing", want.length > 1 ? `${px(want[0])} or ${px(want[1])} (Figma does not say px or %)` : px(want[0]), px(f.spacing || 0), { severity: "low", delta: want.length > 1 ? undefined : (f.spacing || 0) - want[0] });
       const ink = r.fill && parseColor(r.fill);
       if (ink && !r.segments && !r.fills && !f.clipText) {
         const got = [...f.color.slice(0, 3), f.color[3] * (el.opacity ?? 1)];
         const alpha = ancestors(design, d.i).reduce((a, i) => a * (design[i].raw.opacity ?? 1), 1);
         ink[3] = alpha;
-        if (!looksSame(ink, got, bgUnder(el.i))) add(d, el, "Màu chữ", toHex(ink), toHex(got), { severity: "high" });
+        if (!looksSame(ink, got, bgUnder(el.i))) add(d, el, "Text color", toHex(ink), toHex(got), { severity: "high" });
       }
-      if (r.textDecoration === "UNDERLINE" && !/underline/.test(f.decoration)) add(d, el, "Gạch chân", "có", "không", { severity: "low" });
+      if (r.textDecoration === "UNDERLINE" && !/underline/.test(f.decoration)) add(d, el, "Underline", "yes", "no", { severity: "low" });
       if (el.lines && r.fontSize && hit.via === "text") {
         const lines = Math.max(1, Math.round(d.box.h / (lh || r.fontSize * 1.21)));
-        if (lines !== el.lines && /WIDTH_AND_HEIGHT|HEIGHT/.test(r.textAutoResize || "HEIGHT")) add(d, el, "Số dòng chữ", `${lines} dòng`, `${el.lines} dòng`);
+        if (lines !== el.lines && /WIDTH_AND_HEIGHT|HEIGHT/.test(r.textAutoResize || "HEIGHT")) add(d, el, "Text lines", String(lines), String(el.lines));
       }
       continue;
     }
     const sized = d.i !== 0 && !d.rotated && (d.visual || d.kind === "icon" || d.kind === "image");
     // A box that hugs its text is as wide as the glyphs; its padding is checked instead.
     const lay = r.layout, hugsText = lay && (lay.mode === "HORIZONTAL" ? lay.primarySizing : lay.counterSizing) === "AUTO" && design.some((x) => x.kind === "text" && ancestors(design, x.i).includes(d.i));
-    if (sized) for (const [k, label] of [["w", "Chiều rộng"], ["h", "Chiều cao"]]) {
+    if (sized) for (const [k, label] of [["w", "Width"], ["h", "Height"]]) {
       if (k === "w" && hugsText) continue;
       const delta = el.box[k] - d.box[k];
       // Bridge sizes are rounded to whole pixels.
@@ -294,32 +294,32 @@ export function compare(designData, domData, config = {}, meta = {}) {
     }
     if (d.kind === "icon") {
       const paint = d.fill || d.stroke;
-      if (paint && el.paint?.[3] > 0 && !sameColor(paint, el.paint)) add(d, el, "Màu icon", toHex(paint), toHex(el.paint));
+      if (paint && el.paint?.[3] > 0 && !sameColor(paint, el.paint)) add(d, el, "Icon color", toHex(paint), toHex(el.paint));
       continue;
     }
     if (d.kind === "image") { cornerCheck(d, el); continue; }
     if (d.fill) {
       const got = el.bg[3] > 0 ? el.bg : bgUnder(el.i);
       const under = el.p >= 0 ? bgUnder(el.p) : [255, 255, 255, 1];
-      if (!el.bgImage && !looksSame(d.fill, got, under)) add(d, el, "Màu nền", toHex(d.fill), toHex(got), { severity: "high" });
-      else if (el.bgImage) add(d, el, "Màu nền", toHex(d.fill), "ảnh hoặc gradient");
-    } else if (d.complexFill) notes.push(`"${d.path}" dùng gradient hoặc nhiều lớp màu, cần xem bằng mắt (${el.sel}).`);
+      if (!el.bgImage && !looksSame(d.fill, got, under)) add(d, el, "Background color", toHex(d.fill), toHex(got), { severity: "high" });
+      else if (el.bgImage) add(d, el, "Background color", toHex(d.fill), "image or gradient");
+    } else if (d.complexFill) notes.push(`"${d.path}" uses a gradient or several fills and needs a visual check (${el.sel}).`);
     if (d.stroke) {
       const width = r.strokeWeight || 1;
       const ring = el.shadows?.find((s) => !s.x && !s.y && !s.blur && s.spread);
       const got = el.border ? Math.max(...el.border) : ring ? ring.spread : 0;
-      if (Math.abs(width - got) > 0.3) add(d, el, "Độ dày viền", px(width), px(got));
+      if (Math.abs(width - got) > 0.3) add(d, el, "Border width", px(width), px(got));
       const c = el.border ? el.borderColor : ring?.color;
-      if (c && !looksSame(d.stroke, c, bgUnder(el.i))) add(d, el, "Màu viền", toHex(d.stroke), toHex(c));
-    } else if (el.border && !r.strokes && d.visual) add(d, el, "Độ dày viền", "không viền", px(Math.max(...el.border)));
+      if (c && !looksSame(d.stroke, c, bgUnder(el.i))) add(d, el, "Border color", toHex(d.stroke), toHex(c));
+    } else if (el.border && !r.strokes && d.visual) add(d, el, "Border width", "no border", px(Math.max(...el.border)));
     cornerCheck(d, el);
     const shadows = (r.effects || []).filter((e) => /DROP_SHADOW|INNER_SHADOW/.test(e.type));
     const got = (el.shadows || []).filter((s) => s.x || s.y || s.blur);
-    if (shadows.length !== got.length) add(d, el, "Đổ bóng", shadows.length ? `${shadows.length} lớp` : "không có", got.length ? `${got.length} lớp` : "không có");
+    if (shadows.length !== got.length) add(d, el, "Shadow", shadows.length ? `${shadows.length} layer(s)` : "none", got.length ? `${got.length} layer(s)` : "none");
     else if (shadows.length) {
       const f = (s) => s.map((x) => x.join(" ")).sort().join(" | ");
       const a = f(shadows.map((e) => [e.offset?.x || 0, e.offset?.y || 0, e.radius || 0, e.spread || 0])), b = f(got.map((s) => [s.x, s.y, s.blur, s.spread]));
-      if (a !== b) add(d, el, "Đổ bóng", a, b, { severity: "low", note: "x y blur spread" });
+      if (a !== b) add(d, el, "Shadow", a, b, { severity: "low", note: "x y blur spread" });
     }
     spacing(d, el);
   }
@@ -330,7 +330,7 @@ export function compare(designData, domData, config = {}, meta = {}) {
     if (!d.visual && !c) return;
     const cap = (v, b) => Math.min(v, Math.min(b.w, b.h) / 2);
     const a = want.map((v) => cap(v, d.box)), b = (el.radius || [0, 0, 0, 0]).map((v) => cap(v, el.box));
-    if (a.some((v, i) => Math.abs(v - b[i]) > tol)) add(d, el, "Bo góc", want.map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"), (el.radius || [0, 0, 0, 0]).map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"));
+    if (a.some((v, i) => Math.abs(v - b[i]) > tol)) add(d, el, "Corner radius", want.map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"), (el.radius || [0, 0, 0, 0]).map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"));
   }
 
   function spacing(d, el) {
@@ -353,7 +353,7 @@ export function compare(designData, domData, config = {}, meta = {}) {
         if (horizontal && a.kind === "text" && !/WIDTH/.test(a.raw.textAutoResize || "")) continue;
         const got = best(eBox(a).flatMap((p) => eBox(b).map((q) => q[ax] - (p[ax] + p[len]))), want);
         if (Math.abs(got - want) > tol + slack(a, b) + 0.05)
-          add(b, m.get(b.i).el, `Khoảng cách với "${a.name}"`, px(want), px(got), { delta: got - want, other: a.id, ...blame(a, b, el) });
+          add(b, m.get(b.i).el, `Gap to "${a.name}"`, px(want), px(got), { delta: got - want, other: a.id, ...blame(a, b, el) });
       }
     }
     if (d.i !== 0 && !d.visual) return;
@@ -365,10 +365,10 @@ export function compare(designData, domData, config = {}, meta = {}) {
         const want = t === 1 ? d.box[axis] + d.box[size] - db[axis] - db[size] : db[axis] + db[size] * t - d.box[axis] - d.box[size] * t;
         const got = best(ebs.map((b) => (t === 1 ? el.box[axis] + el.box[size] - b[axis] - b[size] : b[axis] + b[size] * t - el.box[axis] - el.box[size] * t)), want);
         if (Math.abs(got - want) > tol + slack(k) + (t === 0.5 ? 0.5 : 0.05))
-          add(k, m.get(k.i).el, t === 0.5 ? `Căn giữa ${axis === "x" ? "ngang" : "dọc"} trong "${d.name}"` : `${t ? label2 : label1} trong "${d.name}"`, px(want), px(got), { delta: got - want, other: d.id, ...blame(k, k, el) });
+          add(k, m.get(k.i).el, t === 0.5 ? `${axis === "x" ? "Horizontal" : "Vertical"} centering in "${d.name}"` : `${t ? label2 : label1} in "${d.name}"`, px(want), px(got), { delta: got - want, other: d.id, ...blame(k, k, el) });
       }
     };
-    const names = { x: ["Khoảng cách trái", "Khoảng cách phải"], y: ["Khoảng cách trên", "Khoảng cách dưới"] };
+    const names = { x: ["Left spacing", "Right spacing"], y: ["Top spacing", "Bottom spacing"] };
     if (layout && layout.mode !== "GRID") {
       const a = layout.align;
       const hugs = layout.primarySizing === "AUTO";
@@ -397,17 +397,17 @@ export function compare(designData, domData, config = {}, meta = {}) {
     if (m.has(d.i) || (d.kind === "box" && !d.visual) || missing.some((x) => ancestors(design, d.i).includes(x.i))) continue;
     missing.push(d);
     const strong = d.kind === "text";
-    add(d, null, "Thiếu phần tử", strong ? `Chữ "${d.text.slice(0, 80)}"` : `${{ icon: "Icon", image: "Ảnh" }[d.kind] || "Khối"} "${d.name}" ${d.box.w}×${d.box.h}`, "không tìm thấy",
-      { severity: strong ? "high" : "medium", note: "Cần xem ảnh trước khi kết luận: có thể chỉ là ghép chưa trúng." });
+    add(d, null, "Missing element", strong ? `Text "${d.text.slice(0, 80)}"` : `${{ icon: "Icon", image: "Image" }[d.kind] || "Block"} "${d.name}" ${d.box.w}×${d.box.h}`, "not found",
+      { severity: strong ? "high" : "medium", note: "Check the screenshots before concluding: it may just not have been matched." });
   }
   const seen = new Set([...m.values()].map((x) => x.el.i));
   const extras = dom.filter((n) => n.text && !seen.has(n.i)).map((n) => ({ text: n.text.slice(0, 80), selector: n.sel }));
   const visible = design.filter((d) => d.kind === "text" || d.visual || d.kind === "icon" || d.kind === "image");
   for (const x of extras.slice(0, 10)) {
     const el = dom.find((n) => n.sel === x.selector);
-    findings.push({ id: crypto.createHash("sha1").update([meta.screen, meta.state, x.selector, "extra"].join("|")).digest("hex").slice(0, 8), category: "content", severity: "low", property: "Phần tử thừa", design: "không có", actual: `Chữ "${x.text}"`, delta: null, node: { name: x.text.slice(0, 30) }, element: { selector: x.selector, box: el?.box, source: el?.source, owners: el?.owners?.slice(0, 4) }, note: "Có trên trang nhưng không có trong design. Có thể chỉ là dữ liệu nhiều hơn mẫu." });
+    findings.push({ id: crypto.createHash("sha1").update([meta.screen, meta.state, x.selector, "extra"].join("|")).digest("hex").slice(0, 8), category: "content", severity: "low", property: "Extra element", design: "none", actual: `Text "${x.text}"`, delta: null, node: { name: x.text.slice(0, 30) }, element: { selector: x.selector, box: el?.box, source: el?.source, owners: el?.owners?.slice(0, 4) }, note: "On the page but not in the design. The page may just have more data than the sample." });
   }
-  if (extras.length > 10) notes.push(`Trang có ${extras.length} đoạn chữ không có trong design, bảng chỉ ghi 10 đoạn đầu.`);
+  if (extras.length > 10) notes.push(`The page has ${extras.length} pieces of text that are not in the design; the table lists only the first 10.`);
   const rank = { high: 0, medium: 1, low: 2 };
   findings.sort((a, b) => rank[a.severity] - rank[b.severity]);
   const count = (c) => findings.filter((f) => f.category === c).length;
@@ -422,9 +422,9 @@ export function compare(designData, domData, config = {}, meta = {}) {
 export function confirmTwice(a, b) {
   const same = (x, y) => x === y || (/^-?[\d.]+px$/.test(x) && /^-?[\d.]+px$/.test(y) && Math.abs(parseFloat(x) - parseFloat(y)) <= 0.25);
   const second = new Map(b.findings.map((f) => [f.id, f])), first = new Set(a.findings.map((f) => f.id));
-  const shaky = (f, one, two) => ({ ...f, category: "unstable", actual: `Lần 1: ${one} · Lần 2: ${two}`, note: "Hai lần đo cho kết quả khác nhau, chưa thể kết luận." });
-  const findings = a.findings.map((f) => { const g = second.get(f.id); return g && same(f.actual, g.actual) ? f : shaky(f, f.actual, g ? g.actual : "khớp design"); });
-  for (const g of b.findings) if (!first.has(g.id)) findings.push(shaky(g, "khớp design", g.actual));
+  const shaky = (f, one, two) => ({ ...f, category: "unstable", actual: `Pass 1: ${one} · Pass 2: ${two}`, note: "The two passes gave different results, so this is inconclusive." });
+  const findings = a.findings.map((f) => { const g = second.get(f.id); return g && same(f.actual, g.actual) ? f : shaky(f, f.actual, g ? g.actual : "matches design"); });
+  for (const g of b.findings) if (!first.has(g.id)) findings.push(shaky(g, "matches design", g.actual));
   const count = (c) => findings.filter((f) => f.category === c).length;
   const notes = [...new Set([...a.notes, ...b.notes])], warnings = [...new Set([...a.warnings, ...b.warnings])];
   return { ...a, passes: 2, findings, notes, warnings, summary: { ...a.summary, matched: Math.min(a.summary.matched, b.summary.matched), bug: count("bug"), confirm: count("confirm"), content: count("content"), approved: count("approved"), unstable: count("unstable") } };

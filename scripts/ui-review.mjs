@@ -10,49 +10,49 @@ import { findShared } from "./lib/shared.mjs";
 import { compareWidths } from "./lib/widths.mjs";
 import { report } from "./lib/report.mjs";
 
-const USAGE = `ui-review <lệnh>   (chạy trong thư mục dự án; chỉ ghi vào .ui-review/)
+const USAGE = `ui-review <command>   (run in the project folder; writes only to .ui-review/)
 
-  doctor                                 kiểm tra công cụ
-  init                                   tìm component dùng chung, ghi .ui-review/config.json
+  doctor                                 check the required tools
+  init                                   find shared components, write .ui-review/config.json
            --mode webview --min 360 --max 430 --desktop 1280
            --mode responsive --widths 375,768,1440
-                                         khai báo kiểu màn, chỉ cần cho lệnh widths
-  frames                                 liệt kê frame và phần đang chọn trong Figma
-  design   --node <id|link> --out <dir>  tải cây design và ảnh
-  login    --url <url> | --done          đăng nhập một lần, lưu phiên ngoài repo
-  capture  --url <url> --width <n> --out <dir> [--height n] [--state tên] [--screen tên]
+                                         declare the layout, needed only for the widths command
+  frames                                 list frames and the current selection in Figma
+  design   --node <id|link> --out <dir>  download the design tree and image
+  login    --url <url> | --done          sign in once; the session is stored outside the repo
+  capture  --url <url> --width <n> --out <dir> [--height n] [--state name] [--screen name]
            [--root selector] [--step "hover .btn"]... [--stretch selector] [--mock rules.json]
-           [--attach phiên]              đo trong tab của phiên agent-browser đã gắn vào Chrome đang mở
-           [--dark]                      đo trang; <dir> có design.json thì so luôn, không thì chỉ kiểm tra vỡ layout
-  check    --frame <id|link> --url <url> --out <dir> [--width n] [--screen tên] [các tham số của capture]
-                                         chỉ kiểm tra frame được đưa: tải design, đo hai lần, giữ kết quả giống nhau;
-                                         --width là chiều rộng trang, chỉ cần khi frame là một phần của trang
-  widths   --url <url> --out <dir> [các tham số của capture]
-                                         đo mọi bề rộng trong "layout"; webview thì kiểm tra cột ở desktop và so các bề rộng
-  compare  --out <dir>                   so lại từ số đo đã lưu
-  snippet  --out <dir> [--root selector]  tạo đoạn mã để đo trong trình duyệt CLI không với tới
-  import   --out <dir> [--state tên]      nhận kết quả đo từ stdin
-  report   --dir <dir> [--title tên]     gộp thành report.md
+           [--attach session]            measure in a tab of an agent-browser session attached to the open Chrome
+           [--dark]                      measure the page; compares if <dir> has design.json, else checks only for broken layout
+  check    --frame <id|link> --url <url> --out <dir> [--width n] [--screen name] [capture options]
+                                         check only the given frame: download the design, measure twice, keep matching results;
+                                         --width is the page width, needed only when the frame is part of a page
+  widths   --url <url> --out <dir> [capture options]
+                                         measure every width in "layout"; for webview, check the desktop column and compare widths
+  compare  --out <dir>                   compare again from saved measurements
+  snippet  --out <dir> [--root selector]  create a snippet for measuring in a browser the CLI cannot reach
+  import   --out <dir> [--state name]     read measurements from stdin
+  report   --dir <dir> [--title name]    combine everything into report.md
 `;
 const [cmd, ...rest] = process.argv.slice(2);
 const s = { type: "string" }, b = { type: "boolean" }, many = { type: "string", multiple: true };
 const main = async () => {
   if (!cmd || cmd === "help" || process.argv.includes("--help")) return console.log(USAGE);
   const { values: o } = parseArgs({ args: rest, options: { node: s, out: s, url: s, done: b, width: s, height: s, state: s, screen: s, frame: many, root: s, step: many, stretch: s, mock: s, dark: b, attach: s, mode: s, min: s, max: s, desktop: s, widths: s, dir: s, title: s, project: s } });
-  const need = (...ks) => ks.forEach((k) => { if (!o[k]) throw new Error(`Thiếu --${k}`); });
+  const need = (...ks) => ks.forEach((k) => { if (!o[k]) throw new Error(`Missing --${k}`); });
   const root = path.resolve(o.project || cfg.projectRoot());
   const config = cfg.loadConfig(root);
   const print = (x) => console.log(JSON.stringify(x, null, 2));
   const inside = (p) => { // never write outside .ui-review
     const abs = path.resolve(root, p), home = path.join(cfg.ensureDir(root), "reports");
-    if (abs !== home && !abs.startsWith(home + path.sep)) throw new Error(`--out phải nằm trong ${path.relative(root, home)}/`);
+    if (abs !== home && !abs.startsWith(home + path.sep)) throw new Error(`--out must be inside ${path.relative(root, home)}/`);
     fs.mkdirSync(abs, { recursive: true });
     return abs;
   };
 
   const shoot = (width, out, f = {}, screen = config?.screens?.find((x) => x.name === o.screen)) => {
     const l = config?.layout;
-    if (l?.mode === "webview" && width < l.min) throw new Error(`${width}px nhỏ hơn bề rộng tối thiểu ${l.min}px mà dự án hỗ trợ`);
+    if (l?.mode === "webview" && width < l.min) throw new Error(`${width}px is below the minimum supported width of ${l.min}px`);
     return browser.capture(root, {
       attach: o.attach, url: o.url || f.url, width, height: Number(o.height) || f.height, out, state: o.state || f.state, root: o.root || f.root, steps: o.step || f.steps, stretch: o.stretch, dark: o.dark || f.dark,
       mock: o.mock ? cfg.readJson(path.resolve(root, o.mock)) : f.mock, matches: screen?.matches, baseline: fs.existsSync(path.join(out, "design.json")) ? path.join(out, "design.png") : null,
@@ -80,10 +80,10 @@ const main = async () => {
       const v = browser.version(), bridge = await figma.findBridge();
       const checks = [
         { name: "Node 20+", ok: Number(process.versions.node.split(".")[0]) >= 20, detail: process.version },
-        { name: "agent-browser", ok: !!v, detail: v || "Cài: npm i -g agent-browser && agent-browser install" },
-        { name: "Figma UI MCP Bridge", ok: !!bridge, detail: bridge ? `cổng ${bridge.port}` : "Cài: claude mcp add --scope user figma-mcp -- npx figma-ui-mcp (hướng dẫn: https://github.com/TranHoaiHung/figma-ui-mcp)" },
-        { name: "Plugin Figma", ok: !!bridge?.connected, detail: bridge?.connected ? bridge.sessions.map((x) => x.fileName).filter(Boolean).join(", ") || "đã kết nối" : "Figma Desktop: Plugins → Development → Figma UI MCP Bridge → Run. Chưa có plugin thì cài theo https://github.com/TranHoaiHung/figma-ui-mcp" },
-        { name: "Cấu hình dự án", ok: !!config, detail: config ? "có" : "Chưa có, chạy init" },
+        { name: "agent-browser", ok: !!v, detail: v || "Install: npm i -g agent-browser && agent-browser install" },
+        { name: "Figma UI MCP Bridge", ok: !!bridge, detail: bridge ? `port ${bridge.port}` : "Install: claude mcp add --scope user figma-mcp -- npx figma-ui-mcp (guide: https://github.com/TranHoaiHung/figma-ui-mcp)" },
+        { name: "Figma plugin", ok: !!bridge?.connected, detail: bridge?.connected ? bridge.sessions.map((x) => x.fileName).filter(Boolean).join(", ") || "connected" : "Figma Desktop: Plugins → Development → Figma UI MCP Bridge → Run. To install the plugin, see https://github.com/TranHoaiHung/figma-ui-mcp" },
+        { name: "Project configuration", ok: !!config, detail: config ? "found" : "Not found, run init" },
       ];
       return print({ root, ready: checks.every((c) => c.ok), checks });
     }
@@ -120,8 +120,8 @@ const main = async () => {
         const screen = (o.screen ? screens.find((x) => x.name === o.screen) : null) || screens.find((x) => x.frames?.some((f) => f.nodeId === id)), f = screen?.frames?.find((x) => x.nodeId === id) || {};
         const name = o.screen || screen?.name || `frame-${id.replace(/\W/g, "-")}`, state = o.state || f.state || "default";
         const url = o.url || (screen?.url && new URL(screen.url, config.baseUrl).href);
-        if (!url) throw new Error("Thiếu --url: frame này chưa được dùng lần nào");
-        if (/<|%3C/i.test(url)) throw new Error(`URL đã lưu còn chỗ cần điền (${screen.url}), hãy truyền --url`);
+        if (!url) throw new Error("Missing --url: this frame has not been used before");
+        if (/<|%3C/i.test(url)) throw new Error(`The saved URL has a placeholder to fill in (${screen.url}); pass --url`);
         cfg.assertLocal(url);
         const out = inside(path.join(o.out, `${state}-${id.replace(/\W/g, "-")}`)), at = { url, state, height: f.height || screen?.height, root: f.root ?? screen?.root, steps: f.steps ?? screen?.steps, mock: f.mock, dark: f.dark };
         try {
@@ -167,16 +167,16 @@ const main = async () => {
       const js = fs.readFileSync(new URL("./lib/measure-page.js", import.meta.url), "utf8").replace("__OPTIONS__", () => JSON.stringify({ root: o.root, matches: screen?.matches }));
       const f = path.join(out, "measure-snippet.js");
       fs.writeFileSync(f, `copy(JSON.stringify(${js.trim().replace(/^(\/\/.*\n)+/, "").replace(/;$/, "")}))\n`);
-      return print({ file: path.relative(root, f), next: "Dán vào DevTools Console, rồi chạy: pbpaste | ui-review import --out <dir>" });
+      return print({ file: path.relative(root, f), next: "Paste it into the DevTools Console, then run: pbpaste | ui-review import --out <dir>" });
     }
     case "import": {
       need("out");
       const dom = JSON.parse(fs.readFileSync(0, "utf8"));
       if (dom.error) throw new Error(dom.error);
-      if (!Array.isArray(dom.nodes)) throw new Error("Dữ liệu dán không phải kết quả đo");
+      if (!Array.isArray(dom.nodes)) throw new Error("The pasted data is not a measurement");
       cfg.assertLocal(dom.url);
       dom.state = o.state || "default";
-      dom.warnings = ["Đo trong trình duyệt của người dùng, không có ảnh chụp tự động."];
+      dom.warnings = ["Measured in the user's browser, so there is no automatic screenshot."];
       cfg.writeJson(path.join(inside(o.out), "dom.json"), dom);
       return print({ url: dom.url, viewport: dom.viewport, root: dom.root, elements: dom.nodes.length });
     }
@@ -188,7 +188,7 @@ const main = async () => {
       return print(c.summary);
     }
     case "report": need("dir"); return print(report(inside(o.dir), o.title, config?.layout));
-    default: throw new Error(`Không có lệnh ${cmd}\n\n${USAGE}`);
+    default: throw new Error(`Unknown command: ${cmd}\n\n${USAGE}`);
   }
 };
-main().catch((e) => { console.error(`Lỗi: ${e.message}`); process.exit(1); });
+main().catch((e) => { console.error(`Error: ${e.message}`); process.exit(1); });

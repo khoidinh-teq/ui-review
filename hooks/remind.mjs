@@ -18,7 +18,7 @@ try {
     console.log(JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "PostToolUse",
-        additionalContext: "Phiên này có sửa file UI. Khi phần việc UI hoàn tất, hãy nhắc người dùng một câu rằng họ có thể gõ /ui-review:ui-review để so với design Figma. Không tự chạy review.",
+        additionalContext: "UI files were edited in this session. When the UI work is finished, tell the user in one sentence that they can type /ui-review:ui-review to compare it with the Figma design. Do not run the review yourself.",
       },
     }));
   }

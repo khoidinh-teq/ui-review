@@ -1,50 +1,50 @@
 # ui-review
 
-Plugin Claude Code để so UI trên localhost với design Figma trước khi đưa lên môi trường khác. Plugin chỉ báo cáo, không sửa code.
+A Claude Code plugin that compares a UI running on localhost with its Figma design before it reaches any other environment. It only reports; it never changes your code.
 
-## Kiểm tra những gì
+## What it checks
 
-- **Design:** kích thước, khoảng cách, bo góc, viền, bóng, màu, font, cỡ chữ, line-height, số dòng, phần tử thiếu. Lệch tối đa 1px; màu và font phải khớp. Mỗi frame được đo hai lần, và báo cáo có một bảng riêng cho mỗi frame.
-- **Phạm vi:** chỉ đúng frame bạn đưa.
-- **Bề rộng (khi bạn yêu cầu):** web responsive thì kiểm tra vỡ layout ở từng bề rộng. Dự án webview thì thêm: trên desktop cột nội dung đúng bề rộng, nằm giữa, không có gì lọt ra ngoài và giống bản điện thoại.
-- **Trạng thái (theo frame, hoặc khi bạn yêu cầu):** hover, focus, modal, loading, lỗi, rỗng, text dài. Không có design thì chỉ kiểm tra vỡ layout.
-- **Khác design do component có sẵn:** tách riêng để bạn confirm, không tính là bug.
+- **Design:** size, spacing, corner radius, borders, shadows, colors, font, font size, line height, number of lines, and missing elements. Sizes may differ by up to 1px; colors and fonts must match. Every frame is measured twice, and the report has a separate table for each frame.
+- **Scope:** only the frames you provide.
+- **Widths (on request):** for responsive sites, broken layout at each width. For webview projects, also that on desktop the content column has the right width, is centered, has nothing outside it, and looks the same as on a phone.
+- **States (from the frame, or on request):** hover, focus, modal, loading, error, empty, long text. Without a design, only broken layout is checked.
+- **Differences caused by shared components:** listed separately for you to confirm, not counted as bugs.
 
-Plugin không kiểm tra convention của code; việc đó thuộc về code review.
+The plugin does not check code conventions; that belongs in code review.
 
-## Cần có
+## Requirements
 
-1. Node 20 trở lên.
+1. Node 20 or later.
 2. `npm i -g agent-browser && agent-browser install`
-3. Figma Desktop và quyền mở file design.
-4. [figma-ui-mcp](https://github.com/TranHoaiHung/figma-ui-mcp) của TranHoaiHung để đọc design từ Figma. Cài một lần, gồm hai phần:
-   - **MCP server:** chạy `claude mcp add --scope user figma-mcp -- npx figma-ui-mcp`, rồi khởi động lại Claude Code.
-   - **Plugin Figma:** tải và giải nén [plugin.zip](https://github.com/TranHoaiHung/figma-ui-mcp/raw/main/plugin.zip). Trong Figma Desktop, chọn Plugins → Development → Import plugin from manifest... rồi chọn file `manifest.json` vừa giải nén.
+3. Figma Desktop, and access to the design file.
+4. [figma-ui-mcp](https://github.com/TranHoaiHung/figma-ui-mcp) by TranHoaiHung, which reads the design from Figma. Install both parts once:
+   - **MCP server:** run `claude mcp add --scope user figma-mcp -- npx figma-ui-mcp`, then restart Claude Code.
+   - **Figma plugin:** download and unzip [plugin.zip](https://github.com/TranHoaiHung/figma-ui-mcp/raw/main/plugin.zip). In Figma Desktop, choose Plugins → Development → Import plugin from manifest... and select the unzipped `manifest.json`.
 
-Mỗi lần review, mở đúng trang chứa frame trong Figma Desktop, chạy Plugins → Development → **Figma UI MCP Bridge** và để cửa sổ đó mở đến khi xong.
+For each review, open the page that contains the frame in Figma Desktop, run Plugins → Development → **Figma UI MCP Bridge**, and keep its window open until the review is done.
 
-## Cài
+## Install
 
-Trong Claude Code ở terminal:
+In Claude Code in a terminal:
 
 ```
-/plugin marketplace add <đường dẫn tới thư mục này>
+/plugin marketplace add <path to this folder>
 /plugin install ui-review@ui-review-local
 ```
 
-## Dùng
+## Use
 
 ```
-/ui-review:ui-review http://localhost:3000/orders <link frame Figma>
+/ui-review:ui-review http://localhost:3000/orders <Figma frame link>
 ```
 
-Cách đo của mỗi frame được lưu lại, nên lần sau chỉ cần đưa link frame. Cấu hình nằm ở `.ui-review/config.json`, nên commit để cả team dùng chung. Báo cáo nằm ở `.ui-review/reports/` và không vào git.
+How each frame was measured is saved, so next time the frame link is enough. The configuration is in `.ui-review/config.json`; commit it to share it with your team. Reports are in `.ui-review/reports/` and stay out of git.
 
-## Giới hạn
+## Limitations
 
-- Kích thước đọc từ Figma được làm tròn tới 1px.
-- Gradient, nội dung ảnh và hình dạng icon được xem bằng ảnh, không đo bằng số.
-- Tên component đọc được khi chạy dev server. Với bản build production hoặc server component, thêm `selector` trong cấu hình.
-- Trạng thái dữ liệu được giả lập ở trình duyệt. Dữ liệu lấy ở server cần seed hoặc mock riêng.
-- Nếu trang gốc `/` của dev server trả về 404 rỗng, phiên đăng nhập lưu bằng localStorage sẽ không nạp lại được. Đăng nhập bằng cookie không bị ảnh hưởng.
-- Phiên đăng nhập do agent-browser lưu trong thư mục người dùng, ngoài repo. Đặt `AGENT_BROWSER_ENCRYPTION_KEY` nếu muốn mã hoá.
+- Sizes read from Figma are rounded to 1px.
+- Gradients, image content, and icon shapes are checked by looking at screenshots, not by measuring.
+- Component names are available when running a dev server. For production builds or server components, add a `selector` in the configuration.
+- Data states are simulated in the browser. Data fetched on the server needs its own seed or mock.
+- If the dev server's root page `/` returns an empty 404, a sign-in session stored in localStorage cannot be restored. Cookie sessions are not affected.
+- agent-browser stores sign-in sessions in your home folder, outside the repo. Set `AGENT_BROWSER_ENCRYPTION_KEY` to encrypt them.

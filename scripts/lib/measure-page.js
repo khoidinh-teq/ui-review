@@ -2,7 +2,7 @@
 (() => {
   const opt = __OPTIONS__;
   const root = document.querySelector(opt.root || "body");
-  if (!root) return { error: "Không tìm thấy phần tử gốc " + opt.root };
+  if (!root) return { error: "Root element not found: " + opt.root };
   const LIMIT = 6000;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1;
@@ -163,9 +163,9 @@
           const clipX = el.scrollWidth - el.clientWidth > 1 && cs.overflowX !== "visible" && !/auto|scroll/.test(cs.overflowX);
           const clipY = el.scrollHeight - el.clientHeight > 2 && /hidden|clip/.test(cs.overflowY);
           if (!isField && (clipX || clipY) && cs.textOverflow !== "ellipsis" && cs.webkitLineClamp === "none")
-            problems.push({ type: "text-clipped", sel: n.sel, detail: `Chữ bị cắt: "${text.slice(0, 60)}"` });
+            problems.push({ type: "text-clipped", sel: n.sel, detail: `Text is cut off: "${text.slice(0, 60)}"` });
           if (!isField && cs.overflowX === "visible" && n.textBox && n.textBox.w - rect.width > 2 && cs.display !== "inline")
-            problems.push({ type: "text-overflow", sel: n.sel, detail: `Chữ tràn khỏi khung ${Math.round(n.textBox.w - rect.width)}px: "${text.slice(0, 60)}"` });
+            problems.push({ type: "text-overflow", sel: n.sel, detail: `Text overflows its box by ${Math.round(n.textBox.w - rect.width)}px: "${text.slice(0, 60)}"` });
         }
       }
       n.bg = color(cs.backgroundColor);
@@ -193,10 +193,10 @@
       if (/^(img|svg|video|canvas|picture|i)$/.test(el.localName) || (cs.maskImage && cs.maskImage !== "none")) n.media = true;
       if (el.localName === "img") {
         n.src = (el.currentSrc || el.src).slice(0, 200);
-        if (el.complete && el.naturalWidth === 0) problems.push({ type: "broken-image", sel: n.sel, detail: `Ảnh không tải được: ${n.src}` });
+        if (el.complete && el.naturalWidth === 0) problems.push({ type: "broken-image", sel: n.sel, detail: `Image failed to load: ${n.src}` });
         else if (el.naturalWidth && cs.objectFit === "fill") {
           const a = el.naturalWidth / el.naturalHeight, b = rect.width / rect.height;
-          if (Math.abs(a / b - 1) > 0.03) problems.push({ type: "image-distorted", sel: n.sel, detail: "Ảnh bị méo tỉ lệ" });
+          if (Math.abs(a / b - 1) > 0.03) problems.push({ type: "image-distorted", sel: n.sel, detail: "Image is distorted" });
         }
       }
       if (el.localName === "svg") n.paint = color(getComputedStyle(el.querySelector("[stroke]:not([stroke=none]),path,circle,rect") || el)[el.querySelector("[stroke]:not([stroke=none])") ? "stroke" : "fill"]);
@@ -227,7 +227,7 @@
     let hit = cols.find(([, r]) => Math.abs(r.width - max) <= 1);
     if (!hit) {
       hit = cols.sort((a, b) => b[1].width - a[1].width)[0];
-      problems.push({ type: "column-width", sel: hit ? selector(hit[0]) : "body", detail: hit ? `Cột nội dung rộng ${r2(hit[1].width)}px, cần ${max}px` : `Không thấy cột ${max}px nằm giữa, nội dung trải ra cả màn hình` });
+      problems.push({ type: "column-width", sel: hit ? selector(hit[0]) : "body", detail: hit ? `Content column is ${r2(hit[1].width)}px wide, expected ${max}px` : `No centered ${max}px column found; content spreads across the screen` });
       if (!hit) return;
     }
     const L = hit[1].left, R = hit[1].right, found = [];
@@ -255,7 +255,7 @@
       for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const q = p.getBoundingClientRect(); if (q.width && (q.right <= L || q.left >= R)) top = p; else break; }
       found.push(top);
       const label = (top.innerText || top.getAttribute("aria-label") || top.localName).replace(/\s+/g, " ").trim().slice(0, 50);
-      if (found.length <= 10) problems.push({ type: "outside-column", sel: selector(top), detail: `Nằm ngoài cột ${Math.round(R - L)}px (từ ${Math.round(l)} đến ${Math.round(rr)}px, cột từ ${Math.round(L)} đến ${Math.round(R)}px): "${label}"` });
+      if (found.length <= 10) problems.push({ type: "outside-column", sel: selector(top), detail: `Outside the ${Math.round(R - L)}px column (spans ${Math.round(l)} to ${Math.round(rr)}px, column spans ${Math.round(L)} to ${Math.round(R)}px): "${label}"` });
     }
   };
   if (opt.column) checkColumn(opt.column);
@@ -263,7 +263,7 @@
   const pageOverflow = document.documentElement.scrollWidth - vw;
   if (pageOverflow > 1) {
     const worst = nodes.filter((n) => n.overRight).sort((a, b) => b.box.x + b.box.w - a.box.x - a.box.w)[0];
-    problems.push({ type: "page-overflow", sel: worst?.sel || "body", detail: `Trang cuộn ngang ${pageOverflow}px` });
+    problems.push({ type: "page-overflow", sel: worst?.sel || "body", detail: `Page scrolls horizontally by ${pageOverflow}px` });
   }
   return {
     url: location.origin + location.pathname, title: document.title, viewport: { w: innerWidth, h: innerHeight },

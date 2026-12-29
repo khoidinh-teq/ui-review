@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readJson, requiredWidths } from "./config.mjs";
 
-const SEV = { high: "Cao", medium: "Vừa", low: "Thấp" };
+const SEV = { high: "High", medium: "Medium", low: "Low" };
 const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
 const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.map(cell).join(" | ")} |`)].join("\n");
 
@@ -35,56 +35,56 @@ export function report(dir, title, layout) {
   };
   const bugs = pick("bug"), confirm = pick("confirm"), content = pick("content"), approved = pick("approved"), unstable = pick("unstable"), dismissed = pick("false-positive");
   const problems = runs.flatMap((r) => (r.problems || []).map((p) => ({ ...p, run: `${r.screen || "?"} · ${r.state || "default"} · ${r.viewport?.w}px` })));
-  const KIND = { bug: "Bug", confirm: "Cần confirm", unstable: "Chưa kết luận", content: "Nội dung" }, order = Object.keys(KIND);
-  const HEAD = ["Mã", "Loại", "Mức", "Phần tử", "Thuộc tính", "Design", "Thực tế", "Lệch", "Nguyên nhân và hướng xử lý", "Vị trí"];
+  const KIND = { bug: "Bug", confirm: "To confirm", unstable: "Inconclusive", content: "Content" }, order = Object.keys(KIND);
+  const HEAD = ["ID", "Type", "Severity", "Element", "Property", "Design", "Actual", "Offset", "Cause and options", "Location"];
   const why = (f) => [f.comment, ...(f.options || []).map((o, i) => `${i + 1}) ${o}`)].filter(Boolean).join("<br>");
   const place = (f) => (f.where ? `\`${f.where}\`` : f.element ? `\`${f.element.selector}\`` : "");
   const off = (f) => (f.delta == null ? "" : `${f.delta > 0 ? "+" : ""}${f.delta}px`);
   const differences = (list) => table(HEAD, list.sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || rank[a.severity] - rank[b.severity])
     .map((f) => [f.id, KIND[f.category], SEV[f.severity] || f.severity, f.node?.name || f.title || "", f.property || "", f.design || "", f.actual || "", off(f), why(f), place(f)]));
 
-  const out = [`# Review UI: ${title || path.basename(dir)}`, "", `Thời điểm: ${new Date().toLocaleString("vi-VN")}`, "",
-    table(["Loại", "Số lượng"], [["Bug UI", bugs.length], ["Vỡ layout", problems.length], ["Cần bạn confirm", confirm.length], ["Hai lần đo khác nhau, chưa kết luận", unstable.length], ["Khác nội dung (có thể là dữ liệu mẫu)", content.length], ["Đã duyệt trước đó", approved.length]]), ""];
+  const out = [`# UI review: ${title || path.basename(dir)}`, "", `Date: ${new Date().toLocaleString("en-GB")}`, "",
+    table(["Type", "Count"], [["UI bugs", bugs.length], ["Broken layout", problems.length], ["To confirm", confirm.length], ["Inconclusive (the two passes differ)", unstable.length], ["Content differences (may be sample data)", content.length], ["Previously approved", approved.length]]), ""];
   if (v.summary) out.push(v.summary, "");
   // Once widths were asked for, every supported width gets a row, so one that failed cannot pass unnoticed.
-  const LABEL = { min: "nhỏ nhất", max: "lớn nhất", desktop: "desktop" }, need = across.length ? requiredWidths(layout) : [], missing = [], scope = [];
+  const LABEL = { min: "smallest", max: "largest", desktop: "desktop" }, need = across.length ? requiredWidths(layout) : [], missing = [], scope = [];
   const kindOf = (w) => LABEL[need.find((n) => n.w === w)?.kind];
   for (const name of new Set(runs.map((r) => r.screen))) {
     const mine = runs.filter((r) => r.screen === name);
-    const rows = mine.map((r) => [r.viewport?.w, r.state || "default", r.summary ? `So với design, ghép ${r.summary.matched}/${r.summary.total} phần tử, ${r.passes === 2 ? "đo 2 lần" : "mới đo 1 lần"}` : layout?.mode === "webview" && r.viewport?.w > layout.max ? "Kiểm tra cột nội dung và vỡ layout" : "Chỉ kiểm tra vỡ layout"]);
-    for (const { w } of need) if (!mine.some((r) => r.viewport?.w === w)) { rows.push([w, "", "**Chưa kiểm tra**"]); missing.push(`${name} ${w}px`); }
-    if (!mine.some((r) => r.summary)) missing.push(`${name}: chưa so với design`);
+    const rows = mine.map((r) => [r.viewport?.w, r.state || "default", r.summary ? `Compared with design, ${r.summary.matched}/${r.summary.total} elements matched, ${r.passes === 2 ? "measured twice" : "measured only once"}` : layout?.mode === "webview" && r.viewport?.w > layout.max ? "Content column and broken layout" : "Broken layout only"]);
+    for (const { w } of need) if (!mine.some((r) => r.viewport?.w === w)) { rows.push([w, "", "**Not checked**"]); missing.push(`${name} ${w}px`); }
+    if (!mine.some((r) => r.summary)) missing.push(`${name}: not compared with the design`);
     rows.sort((a, b) => a[0] - b[0]);
     scope.push(...rows.map(([w, state, how]) => [name, `${w}px${kindOf(w) ? ` (${kindOf(w)})` : ""}`, state, how]));
   }
-  out.push("## Phạm vi đã kiểm tra", "", scope.length ? table(["Màn", "Rộng", "Trạng thái", "Cách kiểm tra"], scope) : "_Chưa đo màn nào._", "");
-  if (failed.length) out.push("**Frame chưa kiểm tra được**", "", table(["Màn", "Frame", "Trạng thái", "Lý do"], failed.map((f) => [f.screen, f.frame.id, f.state, f.error])), "");
+  out.push("## Scope", "", scope.length ? table(["Screen", "Width", "State", "Check"], scope) : "_No screen was measured._", "");
+  if (failed.length) out.push("**Frames that could not be checked**", "", table(["Screen", "Frame", "State", "Reason"], failed.map((f) => [f.screen, f.frame.id, f.state, f.error])), "");
   missing.push(...failed.map((f) => `${f.screen}: frame ${f.frame.id}`));
-  if (need.length && layout.mode === "webview") out.push(`Dự án webview, hỗ trợ từ ${layout.min}px. Nhỏ hơn mức này nằm ngoài phạm vi.`, "");
+  if (need.length && layout.mode === "webview") out.push(`Webview project, supported from ${layout.min}px. Anything narrower is out of scope.`, "");
   const warn = [...runs, ...across].flatMap((r) => [...(r.warnings || []), ...(r.notes || [])].map((w) => `- ${r.screen} · ${r.state || "default"}: ${w}`));
-  const gaps = (v.notTested || []).map((t) => `- Chưa kiểm tra: ${t}`);
-  if (warn.length + gaps.length) out.push("**Lưu ý**", "", ...new Set([...gaps, ...warn]), "");
+  const gaps = (v.notTested || []).map((t) => `- Not checked: ${t}`);
+  if (warn.length + gaps.length) out.push("**Notes**", "", ...new Set([...gaps, ...warn]), "");
   // One table per Figma frame, so each frame can be checked off on its own.
-  out.push("## Khác design theo từng frame", "");
+  out.push("## Design differences by frame", "");
   const framed = runs.filter((r) => r.summary), open = (f) => order.includes(f.category);
-  if (!framed.length) out.push("_Chưa so frame nào với design._", "");
+  if (!framed.length) out.push("_No frame was compared with the design._", "");
   for (const r of framed) {
     const list = all.filter((f) => f.home === r && open(f));
-    out.push(`### ${r.screen} · ${r.state || "default"} · ${r.viewport?.w}px${r.frame ? ` · frame ${r.frame.name} (${r.frame.id})` : ""}`, "", list.length ? differences(list) : `_Không thấy điểm khác ở ${r.summary.matched}/${r.summary.total} phần tử đã ghép._`, "");
+    out.push(`### ${r.screen} · ${r.state || "default"} · ${r.viewport?.w}px${r.frame ? ` · frame ${r.frame.name} (${r.frame.id})` : ""}`, "", list.length ? differences(list) : `_No differences found in the ${r.summary.matched}/${r.summary.total} elements that were matched._`, "");
   }
   const loose = all.filter((f) => !framed.includes(f.home) && open(f));
-  if (loose.length) out.push("## Khác nhau giữa các bề rộng và phát hiện khác", "", differences(loose), "");
-  out.push("## Vỡ layout", "", problems.length ? table(["Loại", "Chi tiết", "Vị trí", "Màn"], problems.map((p) => [p.type, p.detail, `\`${p.sel}\``, p.run])) : "_Không có._", "");
-  if (approved.length) out.push("## Đã duyệt trước đó", "", table(["Phần tử", "Thuộc tính", "Design", "Thực tế", "Quyết định"], approved.map((f) => [f.sharedComponent?.name || f.node?.name, f.property, f.design, f.actual, f.comment])), "");
-  if (dismissed.length) out.push("## Agent đã loại", "", "Kết quả đo tự động nhưng agent kết luận là báo nhầm. Xem lại nếu nghi ngờ.", "", table(["Mã", "Phần tử", "Thuộc tính", "Design", "Thực tế", "Lý do loại"], dismissed.map((f) => [f.id, f.node?.name, f.property, f.design, f.actual, f.comment || "không ghi lý do"])), "");
-  out.push("## Ảnh", "");
+  if (loose.length) out.push("## Differences between widths and other findings", "", differences(loose), "");
+  out.push("## Broken layout", "", problems.length ? table(["Type", "Details", "Location", "Screen"], problems.map((p) => [p.type, p.detail, `\`${p.sel}\``, p.run])) : "_None._", "");
+  if (approved.length) out.push("## Previously approved", "", table(["Element", "Property", "Design", "Actual", "Decision"], approved.map((f) => [f.sharedComponent?.name || f.node?.name, f.property, f.design, f.actual, f.comment])), "");
+  if (dismissed.length) out.push("## Dismissed by the agent", "", "Measured automatically, but the agent concluded these are false positives. Review them if in doubt.", "", table(["ID", "Element", "Property", "Design", "Actual", "Reason"], dismissed.map((f) => [f.id, f.node?.name, f.property, f.design, f.actual, f.comment || "no reason given"])), "");
+  out.push("## Screenshots", "");
   for (const r of runs) {
     const rel = (n) => path.relative(dir, path.join(r.dir, n)).split(path.sep).map(encodeURIComponent).join("/");
     const has = (n) => fs.existsSync(path.join(r.dir, n));
-    const imgs = [["design.png", "Design"], ["actual.png", "Thực tế"], ["diff.png", "Khác biệt"]].filter(([n]) => has(n));
+    const imgs = [["design.png", "Design"], ["actual.png", "Actual"], ["diff.png", "Difference"]].filter(([n]) => has(n));
     if (imgs.length) out.push(`### ${r.screen} · ${r.state || "default"} · ${r.viewport?.w}px`, "", `| ${imgs.map(([, l]) => l).join(" | ")} |`, `|${imgs.map(() => "---").join("|")}|`, `| ${imgs.map(([n, l]) => `![${l}](${rel(n)})`).join(" | ")} |`, "");
   }
   const file = path.join(dir, "report.md");
   fs.writeFileSync(file, out.join("\n").replace(/\n{3,}/g, "\n\n"));
-  return { file, notChecked: missing, unstable: unstable.length, bugs: bugs.length, layoutProblems: problems.length, confirm: confirm.length, content: content.length, dismissed: dismissed.length, ...(stray.length && { warning: `verdicts.json có mã không tồn tại: ${stray.join(", ")}` }) };
+  return { file, notChecked: missing, unstable: unstable.length, bugs: bugs.length, layoutProblems: problems.length, confirm: confirm.length, content: content.length, dismissed: dismissed.length, ...(stray.length && { warning: `verdicts.json has unknown ids: ${stray.join(", ")}` }) };
 }
