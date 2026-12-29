@@ -16,54 +16,86 @@ The plugin does not check code conventions; that belongs in code review.
 
 ## Install
 
-You need Node 22 or later, Figma Desktop, and access to the design file.
+You only need to do this once.
 
-1. In Claude Code in a terminal, add the plugin, then start a new session:
+### Step 1: Check the requirements
 
-   ```
-   /plugin marketplace add khoidinh-teq/ui-review
-   /plugin install ui-review@ui-review-local
-   ```
+- [Node.js](https://nodejs.org) 22 or later. Check with `node --version`.
+- Figma Desktop (the installed app, not the website), and access to the design file.
+- [Claude Code](https://code.claude.com/docs) in the terminal. Check with `claude --version`.
 
-2. In the new session, run:
+### Step 2: Add the plugin to Claude Code
 
-   ```
-   /ui-review:ui-review setup
-   ```
+Run these in a terminal, one after the other:
 
-   It checks your machine and, after you agree, installs what is missing: [agent-browser](https://www.npmjs.com/package/agent-browser), Chrome for Testing if you have no Chrome, and [figma-ui-mcp](https://github.com/TranHoaiHung/figma-ui-mcp) by TranHoaiHung, which reads the design from Figma. The last one goes into `~/.ui-review/`.
-
-3. Import the Figma plugin once: in Figma Desktop, open any file, choose Plugins → Development → Import plugin from manifest..., and select the file that setup shows. On a Mac, press Cmd+Shift+G in the file window to paste the path.
-
-You do not need to add the figma-ui-mcp MCP server to Claude Code. If you already have it, it keeps working.
-
-### Update
-
-```
-claude plugin marketplace update ui-review-local
-claude plugin update ui-review@ui-review-local
+```bash
+claude plugin marketplace add khoidinh-teq/ui-review
 ```
 
-Then start a new session.
+```bash
+claude plugin install ui-review@ui-review-local
+```
+
+### Step 3: Run setup
+
+Start a **new** Claude Code session and type:
+
+```
+/ui-review:ui-review setup
+```
+
+Claude checks what is missing and asks before installing it. After you agree, it installs:
+
+- [agent-browser](https://www.npmjs.com/package/agent-browser), which opens and measures the page
+- Chrome for Testing, if you have no Chrome
+- [figma-ui-mcp](https://github.com/TranHoaiHung/figma-ui-mcp) by TranHoaiHung, which reads the design from Figma. It goes into `~/.ui-review/`.
+
+You do not need to clone anything or add an MCP server. If you already have the figma-ui-mcp MCP server, it keeps working.
+
+### Step 4: Add the plugin to Figma
+
+1. Open Figma Desktop and open any file.
+2. Choose **Plugins → Development → Import plugin from manifest...**
+3. Select the `manifest.json` that setup shows, usually `~/.ui-review/node_modules/figma-ui-mcp/plugin/manifest.json`. On a Mac, press **Cmd + Shift + G** in the file window to paste the path.
+4. Run **Plugins → Development → Figma UI MCP Bridge**, then tell Claude you are done. The installation is complete when every check is ready.
 
 ## Use
 
-Open the page that contains the frame in Figma Desktop, run Plugins → Development → **Figma UI MCP Bridge**, and keep its window open until the review is done. Then, in Claude Code:
+1. In Figma, open the page that contains the frame, run **Plugins → Development → Figma UI MCP Bridge**, and keep its window open until the review is done.
+2. Start your project on localhost.
+3. In Figma, right-click the frame and choose **Copy/Paste as → Copy link to selection**.
+4. Start Claude Code in your project folder and type:
 
-```
-/ui-review:ui-review http://localhost:3000/orders <Figma frame link>
-```
+   ```
+   /ui-review:ui-review http://localhost:3000/orders <Figma frame link>
+   ```
 
 How each frame was measured is saved, so next time the frame link is enough. The configuration is in `.ui-review/config.json`; commit it to share it with your team. Reports are in `.ui-review/reports/` and stay out of git.
+
+## Update
+
+```bash
+claude plugin marketplace update ui-review-local
+```
+
+```bash
+claude plugin update ui-review@ui-review-local
+```
+
+Then start a new Claude Code session.
 
 ## If something does not work
 
 Run `/ui-review:ui-review setup` again; it shows what is not ready.
 
-- **"The Figma plugin is not connected":** run the plugin in Figma again and keep its window open. It connects within a few seconds.
-- **"Figma did not answer in time":** bring the Figma window to the front and try again. Figma works slowly in the background.
-- **"The frame is not in the file that is open in Figma" or "not on the page":** open the file and page that contain the frame.
-- **npm has no permission to install globally:** run `npm install -g agent-browser` yourself in the way your machine allows, then run setup again.
+| Problem | What to do |
+|---|---|
+| `command not found: claude` | Install Claude Code (step 1), then open a new terminal |
+| `/ui-review:ui-review` is not found | Start a new Claude Code session |
+| "The Figma plugin is not connected" | Run **Figma UI MCP Bridge** in Figma again and keep its window open. It connects within a few seconds. |
+| "Figma did not answer in time" | Bring the Figma window to the front and try again. Figma works slowly in the background. |
+| "The frame is not in the file..." or "not on the page..." | Open the file and page that contain the frame in Figma |
+| npm has no permission to install (`EACCES`) | Install `agent-browser` another way, for example `brew install agent-browser`, then run setup again |
 
 ## Development
 
