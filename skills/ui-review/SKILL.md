@@ -31,7 +31,7 @@ Chạy với `help` để xem đủ tham số.
 
 Chạy `doctor`. Mục nào chưa đạt thì đưa cách xử lý trong `detail` cho người dùng rồi chờ. Không cài phần mềm khi chưa được đồng ý.
 
-`doctor` tự bật cầu nối Figma gắn kèm. Nếu plugin Figma chưa kết nối, đưa nguyên hướng dẫn trong `detail` cho người dùng: họ phải tự import (lần đầu) và chạy plugin trong Figma Desktop. Không có design thì không so được, đừng đoán.
+Nếu plugin Figma chưa kết nối, người dùng phải tự bật trong Figma Desktop. Không có design thì không so được, đừng đoán.
 
 Kiểm tra dev server đang chạy ở URL cần xem. Nếu chưa, hỏi người dùng trước khi khởi động.
 

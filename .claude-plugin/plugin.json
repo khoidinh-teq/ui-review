@@ -1,6 +1,6 @@
 {
   "name": "ui-review",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "So UI trên localhost với design Figma (lệch tối đa 1px) theo đúng frame được đưa. Chỉ báo cáo, không sửa code.",
   "keywords": ["figma", "ui", "review", "pixel-perfect", "design-system"]
 }

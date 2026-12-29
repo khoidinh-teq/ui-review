@@ -17,7 +17,6 @@ const USAGE = `ui-review <lệnh>   (chạy trong thư mục dự án; chỉ ghi
            --mode webview --min 360 --max 430 --desktop 1280
            --mode responsive --widths 375,768,1440
                                          khai báo kiểu màn, chỉ cần cho lệnh widths
-  bridge   --stop                        dừng cầu nối Figma gắn kèm (tự dừng sau 10 phút không dùng)
   frames                                 liệt kê frame và phần đang chọn trong Figma
   design   --node <id|link> --out <dir>  tải cây design và ảnh
   login    --url <url> | --done          đăng nhập một lần, lưu phiên ngoài repo
@@ -39,7 +38,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 const s = { type: "string" }, b = { type: "boolean" }, many = { type: "string", multiple: true };
 const main = async () => {
   if (!cmd || cmd === "help" || process.argv.includes("--help")) return console.log(USAGE);
-  const { values: o } = parseArgs({ args: rest, options: { node: s, out: s, url: s, done: b, stop: b, width: s, height: s, state: s, screen: s, frame: many, root: s, step: many, stretch: s, mock: s, dark: b, attach: s, mode: s, min: s, max: s, desktop: s, widths: s, dir: s, title: s, project: s } });
+  const { values: o } = parseArgs({ args: rest, options: { node: s, out: s, url: s, done: b, width: s, height: s, state: s, screen: s, frame: many, root: s, step: many, stretch: s, mock: s, dark: b, attach: s, mode: s, min: s, max: s, desktop: s, widths: s, dir: s, title: s, project: s } });
   const need = (...ks) => ks.forEach((k) => { if (!o[k]) throw new Error(`Thiếu --${k}`); });
   const root = path.resolve(o.project || cfg.projectRoot());
   const config = cfg.loadConfig(root);
@@ -78,12 +77,12 @@ const main = async () => {
 
   switch (cmd) {
     case "doctor": {
-      const v = browser.version(), bridge = await figma.ensureBridge().catch((e) => ({ error: e.message }));
+      const v = browser.version(), bridge = await figma.findBridge();
       const checks = [
         { name: "Node 20+", ok: Number(process.versions.node.split(".")[0]) >= 20, detail: process.version },
         { name: "agent-browser", ok: !!v, detail: v || "Cài: npm i -g agent-browser && agent-browser install" },
-        { name: "Cầu nối Figma", ok: !!bridge.port, detail: bridge.error || `cổng ${bridge.port}, ${bridge.readOnly ? "bản chỉ đọc gắn kèm" : "figma-ui-mcp đang chạy sẵn trên máy"}` },
-        { name: "Plugin Figma", ok: !!bridge?.connected, detail: bridge?.connected ? bridge.sessions.map((x) => x.fileName).filter(Boolean).join(", ") || "đã kết nối" : figma.HELP },
+        { name: "Figma UI MCP Bridge", ok: !!bridge, detail: bridge ? `cổng ${bridge.port}` : "Cài: claude mcp add --scope user figma-mcp -- npx figma-ui-mcp (hướng dẫn: https://github.com/TranHoaiHung/figma-ui-mcp)" },
+        { name: "Plugin Figma", ok: !!bridge?.connected, detail: bridge?.connected ? bridge.sessions.map((x) => x.fileName).filter(Boolean).join(", ") || "đã kết nối" : "Figma Desktop: Plugins → Development → Figma UI MCP Bridge → Run. Chưa có plugin thì cài theo https://github.com/TranHoaiHung/figma-ui-mcp" },
         { name: "Cấu hình dự án", ok: !!config, detail: config ? "có" : "Chưa có, chạy init" },
       ];
       return print({ root, ready: checks.every((c) => c.ok), checks });
@@ -99,7 +98,6 @@ const main = async () => {
       cfg.writeJson(cfg.configPath(root), { baseUrl, tolerance, ...(layout && { layout: { ...config?.layout?.mode === layout.mode && config.layout, ...layout } }), sharedComponents: [...shared, ...manual.filter((m) => !shared.some((c) => c.path === m.path))], uiKitPrefixes: [...new Set([...(uiKitPrefixes || []), ...found.uiKitPrefixes])], screens, approvedDeviations });
       return print({ file: path.relative(root, cfg.configPath(root)), layout, sharedComponents: shared.length, top: shared.slice(0, 15).map((c) => c.name) });
     }
-    case "bridge": if (!o.stop) throw new Error("Thiếu --stop"); return print(await figma.stopBridge());
     case "frames": return print(await figma.listFrames());
     case "design": need("node", "out"); return print(await figma.fetchDesign(o.node, inside(o.out)));
     case "login": if (o.done) return print(browser.loginDone(root)); need("url"); return print(browser.login(root, o.url));

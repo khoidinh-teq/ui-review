@@ -17,13 +17,11 @@ Plugin không kiểm tra convention của code; việc đó thuộc về code re
 1. Node 20 trở lên.
 2. `npm i -g agent-browser && agent-browser install`
 3. Figma Desktop và quyền mở file design.
+4. [figma-ui-mcp](https://github.com/TranHoaiHung/figma-ui-mcp) của TranHoaiHung để đọc design từ Figma. Cài một lần, gồm hai phần:
+   - **MCP server:** chạy `claude mcp add --scope user figma-mcp -- npx figma-ui-mcp`, rồi khởi động lại Claude Code.
+   - **Plugin Figma:** tải và giải nén [plugin.zip](https://github.com/TranHoaiHung/figma-ui-mcp/raw/main/plugin.zip). Trong Figma Desktop, chọn Plugins → Development → Import plugin from manifest... rồi chọn file `manifest.json` vừa giải nén.
 
-Cầu nối đọc Figma đã gắn kèm trong plugin, không cần cài MCP. Chỉ cần import plugin Figma **một lần**:
-
-1. Chạy `node <thư mục plugin>/scripts/ui-review.mjs doctor` để xem đường dẫn `manifest.json`.
-2. Trong Figma Desktop: Plugins → Development → Import plugin from manifest... rồi chọn file đó.
-
-Mỗi lần review, mở đúng trang chứa frame và chạy plugin **Figma UI MCP Bridge**. Cầu nối tự bật khi cần và tự tắt sau 10 phút không dùng.
+Mỗi lần review, mở đúng trang chứa frame trong Figma Desktop, chạy Plugins → Development → **Figma UI MCP Bridge** và để cửa sổ đó mở đến khi xong.
 
 ## Cài
 
@@ -41,12 +39,6 @@ Trong Claude Code ở terminal:
 ```
 
 Cách đo của mỗi frame được lưu lại, nên lần sau chỉ cần đưa link frame. Cấu hình nằm ở `.ui-review/config.json`, nên commit để cả team dùng chung. Báo cáo nằm ở `.ui-review/reports/` và không vào git.
-
-## Quyền truy cập Figma
-
-Cầu nối gắn kèm chỉ nghe trên máy bạn, chỉ cho đọc và từ chối mọi lệnh sửa Figma. Nếu máy đã chạy sẵn `figma-ui-mcp` thì plugin dùng luôn cái đó, và vẫn chỉ gọi lệnh đọc. Ngược lại, khi cầu nối gắn kèm đang giữ cổng, `figma-ui-mcp` sẽ không sửa được Figma; dừng bằng `ui-review.mjs bridge --stop`.
-
-Cầu nối lấy từ [figma-ui-mcp](https://github.com/TranHoaiHung/figma-ui-mcp) của TranHoaiHung, giấy phép MIT. Các thay đổi ghi trong `vendor/figma-ui-mcp/README.md`.
 
 ## Giới hạn
 
