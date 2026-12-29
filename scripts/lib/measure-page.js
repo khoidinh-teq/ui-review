@@ -169,11 +169,13 @@
     if (op < 0.995) n.opacity = r2(op);
     if (masked) n.media = true;
     const own = nodes[parent];
-    for (const k of ["owners", "ownersExact", "source", "cls"]) if (own?.[k] !== undefined) n[k] = own[k];
+    for (const k of ["owners", "ownersExact", "source", "cls", "fresh", "outOfView"]) if (own?.[k] !== undefined) n[k] = own[k];
     nodes.push(n);
   };
 
-  const visit = (el, parent, opacity) => {
+  const fresh = (opt.fresh || []).flatMap((s) => [...document.querySelectorAll(s)]);
+  if (opt.fresh?.length && !fresh.length) return { error: "No element matches the new part: " + opt.fresh.join(", ") };
+  const visit = (el, parent, opacity, clip = null) => {
     if (nodes.length >= LIMIT) return;
     if (/^(script|style|template|noscript|link|meta|br|head)$/.test(el.localName)) return;
     const cs = getComputedStyle(el);
@@ -245,6 +247,9 @@
       }
       paintOf(n, cs, rect.width);
       if (op < 0.995) n.opacity = r2(op);
+      if (fresh.some((f) => f.contains(el))) n.fresh = true;
+      // Scrolled out of a list or panel: measured, but not in the screenshot.
+      if (clip && (rect.top >= clip.bottom || rect.bottom <= clip.top || rect.left >= clip.right || rect.right <= clip.left)) n.outOfView = true;
       if (/^(img|svg|video|canvas|picture|i)$/.test(el.localName) || (cs.maskImage && cs.maskImage !== "none")) n.media = true;
       if (el.localName === "img") {
         n.src = (el.currentSrc || el.src).slice(0, 200);
@@ -269,8 +274,10 @@
     if (el.localName === "svg") return;
     const drawsPseudo = index !== parent && !/^(img|input|textarea|select|video|canvas|iframe|br|hr)$/.test(el.localName);
     if (drawsPseudo) pseudo(el, "::before", index, op);
-    for (const c of el.children) visit(c, index, op);
-    if (el.shadowRoot) for (const c of el.shadowRoot.children) visit(c, index, op);
+    if (cs.position === "fixed") clip = null;
+    if (el !== document.body && /auto|scroll|hidden|clip/.test(cs.overflowY + cs.overflowX)) clip = clip ? { top: Math.max(clip.top, rect.top), bottom: Math.min(clip.bottom, rect.bottom), left: Math.max(clip.left, rect.left), right: Math.min(clip.right, rect.right) } : rect;
+    for (const c of el.children) visit(c, index, op, clip);
+    if (el.shadowRoot) for (const c of el.shadowRoot.children) visit(c, index, op, clip);
     if (drawsPseudo) pseudo(el, "::after", index, op);
   };
   visit(root, -1, 1);
@@ -325,7 +332,7 @@
   }
   return {
     url: location.origin + location.pathname, title: document.title, viewport: { w: innerWidth, h: innerHeight },
-    root: nodes[0]?.box, truncated: nodes.length >= LIMIT, pseudoSkipped, mockHits: window.__uiReviewMockHits,
+    root: nodes[0]?.box, whole: !opt.root, truncated: nodes.length >= LIMIT, pseudoSkipped, mockHits: window.__uiReviewMockHits,
     unmatchedSelectors: tagsFor.filter(([, e]) => !e).map(([id]) => id), problems, nodes,
   };
 })()

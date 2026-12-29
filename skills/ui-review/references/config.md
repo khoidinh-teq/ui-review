@@ -5,6 +5,7 @@ Commit this file to share it with your team. The `reports/` folder is already ig
 ```jsonc
 {
   "baseUrl": "http://localhost:3000",
+  "base": "origin/develop",      // optional: code changed since this branch is new, the rest is old; found automatically when left out
   "tolerance": 1,                // px, for sizes and spacing; colors and fonts must always match
   "layout": {
     "mode": "webview",           // one phone-style column, centered on an empty background on desktop

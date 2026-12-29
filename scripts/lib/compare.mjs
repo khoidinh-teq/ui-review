@@ -2,6 +2,7 @@
 // Positions are always compared relative to a matched neighbour or parent, so one wrong
 // height near the top does not turn into an error on everything below it.
 import crypto from "node:crypto";
+import { ageOf } from "./age.mjs";
 import { parseColor, toHex, sameColor, over } from "./color.mjs";
 
 const WEIGHTS = [[/thin|hairline/, 100], [/extra ?light|ultra ?light/, 200], [/light/, 300], [/medium/, 500], [/semi ?bold|demi/, 600], [/extra ?bold|ultra ?bold/, 800], [/black|heavy/, 900], [/bold/, 700]];
@@ -247,6 +248,12 @@ export function compare(designData, domData, config = {}, meta = {}) {
   const m = match(design, dom);
   const findings = [], notes = [];
 
+  const age = config.age, ageAt = (el, styleOnly) => ageOf(el, dom, age, config.sharedComponents, styleOnly);
+  /** Spacing is also new when the styles of the container are, or when the element before it is. */
+  const ageFor = (el, { host, before } = {}) => {
+    const all = [ageAt(el), before && ageAt(before), host && ageAt(host, !age?.selectors)].filter(Boolean);
+    return all.includes("new") ? "new" : all[0] || null;
+  };
   const add = (d, el, property, expected, actual, extra = {}) => {
     const owner = el && !extra.outside ? sharedOwner(el, dom, config) : null;
     const delta = extra.delta ?? null;
@@ -255,13 +262,18 @@ export function compare(designData, domData, config = {}, meta = {}) {
       id: crypto.createHash("sha1").update([meta.screen, meta.state, d?.id, extra.other, property].join("|")).digest("hex").slice(0, 8),
       category, severity: extra.severity || (delta == null ? "medium" : Math.abs(delta) > 8 ? "high" : Math.abs(delta) > 3 ? "medium" : "low"),
       property, design: expected, actual, delta: delta == null ? null : Math.round(delta * 100) / 100,
-      node: d && { id: d.id, name: d.name, path: d.path, component: d.instance },
-      element: el && { selector: el.sel, box: el.box, cls: el.cls, source: el.source, owners: el.owners?.slice(0, 4), via: m.get(d?.i)?.via },
+      node: d && { id: d.id, name: d.name, path: d.path, component: d.instance, box: d.box },
+      element: el && { selector: el.sel, box: el.box, cls: el.cls, source: el.source, owners: el.owners?.slice(0, 4), via: m.get(d?.i)?.via, outOfView: el.outOfView },
       sharedComponent: owner, note: extra.note,
     };
     if (f.category === "confirm") {
       const ok = (config.approvedDeviations || []).find((a) => compact(a.component) === compact(owner?.name || "") && a.property === property && a.design === expected && a.actual === actual);
       if (ok) { f.category = "approved"; f.note = ok.decision; }
+    }
+    // Never hidden, only listed apart. An element that cannot be traced stays a bug.
+    if (el && age && (f.category === "bug" || f.category === "confirm")) {
+      f.age = ageFor(el, extra);
+      if (f.age === "old") f.category = "existing";
     }
     findings.push(f);
   };
@@ -563,7 +575,7 @@ export function compare(designData, domData, config = {}, meta = {}) {
   function blame(a, b, host) {
     const owner = sharedOwner(host, dom, config);
     const inside = sharedOwner(m.get(b.i).el, dom, config);
-    return owner && inside ? {} : { outside: true };
+    return { host, before: a === b ? null : m.get(a.i).el, ...(owner && inside ? {} : { outside: true }) };
   }
 
   if (thin.size) notes.push(`${thin.size} thin line(s) made of several layers (${[...new Set([...thin].map((i) => `"${design[i].name}"`))].join(", ")}): Figma sizes are rounded to 1px, so compare thickness and color in the screenshots.`);
@@ -599,9 +611,10 @@ export function compare(designData, domData, config = {}, meta = {}) {
   findings.sort((a, b) => rank[a.severity] - rank[b.severity]);
   const count = (c) => findings.filter((f) => f.category === c).length;
   if (domData.pseudoSkipped) notes.push(`${domData.pseudoSkipped} ::before/::after decoration(s) could not be measured. Check them in the screenshots.`);
+  if (age && !age.selectors && !age.names) notes.push(`No UI file changed on this branch compared with ${age.base}, so old code could not be told apart. Use --base <branch> or --new <selector>.`);
   return {
-    ...meta, frame: { id: designData.tree.id, name: designData.tree.name }, passes: 1, viewport: domData.viewport, url: domData.url,
-    summary: { bug: count("bug"), confirm: count("confirm"), content: count("content"), approved: count("approved"), matched: visible.filter((d) => m.has(d.i)).length, total: visible.length },
+    ...meta, ...(age && { age: age.selectors ? { selectors: age.selectors } : { base: age.base, files: age.files } }), frame: { id: designData.tree.id, name: designData.tree.name }, passes: 1, viewport: domData.viewport, origin: domData.root && { x: domData.root.x, y: domData.root.y, whole: !!domData.whole }, url: domData.url,
+    summary: { bug: count("bug"), existing: count("existing"), confirm: count("confirm"), content: count("content"), approved: count("approved"), matched: visible.filter((d) => m.has(d.i)).length, total: visible.length },
     warnings: domData.warnings || [], notes, problems: domData.problems || [], findings, extras: extras.slice(0, 30),
   };
 }
@@ -615,7 +628,7 @@ export function confirmTwice(a, b) {
   for (const g of b.findings) if (!first.has(g.id)) findings.push(shaky(g, "matches design", g.actual));
   const count = (c) => findings.filter((f) => f.category === c).length;
   const notes = [...new Set([...a.notes, ...b.notes])], warnings = [...new Set([...a.warnings, ...b.warnings])];
-  return { ...a, passes: 2, findings, notes, warnings, summary: { ...a.summary, matched: Math.min(a.summary.matched, b.summary.matched), bug: count("bug"), confirm: count("confirm"), content: count("content"), approved: count("approved"), unstable: count("unstable") } };
+  return { ...a, passes: 2, findings, notes, warnings, summary: { ...a.summary, matched: Math.min(a.summary.matched, b.summary.matched), bug: count("bug"), existing: count("existing"), confirm: count("confirm"), content: count("content"), approved: count("approved"), unstable: count("unstable") } };
 }
 
 function union(bs) {

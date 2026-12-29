@@ -8,6 +8,8 @@ A Claude Code plugin that compares a UI running on localhost with its Figma desi
 - **Scope:** only the frames you provide.
 - **Widths (on request):** for responsive sites, broken layout at each width. For webview projects, also that on desktop the content column has the right width, is centered, has nothing outside it, and looks the same as on a phone.
 - **States (from the frame, or on request):** hover, focus, modal, loading, error, empty, long text. Without a design, only broken layout is checked.
+- **Old and new code:** differences in parts that were not changed on the current git branch are listed as "Old code", apart from the bugs of the current work.
+- **Pictures:** each difference is shown cut out of the app and the design, with the element marked.
 - **Differences caused by shared components:** listed separately for you to confirm, not counted as bugs.
 
 The plugin does not check code conventions; that belongs in code review.
@@ -56,6 +58,7 @@ How each frame was measured is saved, so next time the frame link is enough. The
 - Sizes read from Figma are rounded to 1px.
 - Gradients, image content, and icon shapes are checked by looking at screenshots, not by measuring.
 - The Figma bridge does not provide shadow opacity, border widths that differ per side, or text with several colors in one font style. The report notes where this applies.
+- Old and new code are told apart by file: an old part of a file that was changed counts as new. The agent checks the lines behind each bug. Elements that cannot be traced to a file stay bugs.
 - Lines thinner than 1px in the design (hairlines) arrive as 1px; compare them in the screenshots.
 - Layers completely covered by an opaque layer are left out, and the report counts them.
 - `::before` and `::after` are measured only when absolutely positioned and not rotated; the report counts the others.
