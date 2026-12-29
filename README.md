@@ -56,7 +56,9 @@ How each frame was measured is saved, so next time the frame link is enough. The
 - Sizes read from Figma are rounded to 1px.
 - Gradients, image content, and icon shapes are checked by looking at screenshots, not by measuring.
 - The Figma bridge does not provide shadow opacity, border widths that differ per side, or text with several colors in one font style. The report notes where this applies.
-- `::before` and `::after` are measured only when absolutely positioned; the report counts the others.
+- Lines thinner than 1px in the design (hairlines) arrive as 1px; compare them in the screenshots.
+- Layers completely covered by an opaque layer are left out, and the report counts them.
+- `::before` and `::after` are measured only when absolutely positioned and not rotated; the report counts the others.
 - Component names are available when running a dev server. For production builds or server components, add a `selector` in the configuration.
 - Data states are simulated in the browser. Data fetched on the server needs its own seed or mock.
 - If the dev server's root page `/` returns an empty 404, a sign-in session stored in localStorage cannot be restored. Cookie sessions are not affected.

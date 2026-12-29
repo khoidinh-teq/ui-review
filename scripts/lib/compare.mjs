@@ -21,20 +21,60 @@ const FRAMELESS = /^(GROUP|BOOLEAN_OPERATION)$/;
 const px = (n) => `${Math.round(n * 100) / 100}px`;
 const center = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
 
+/** Several solid fills on one layer look like a single color. The first one is at the bottom. */
+const blend = (fills) => {
+  if (fills.length < 2 || !fills.every((f) => f.type === "SOLID" && parseColor(f.color))) return null;
+  return fills.map((f) => { const c = parseColor(f.color); c[3] = f.opacity ?? 1; return c; }).reduce((low, top) => {
+    const a = top[3] + low[3] * (1 - top[3]);
+    return a ? [...[0, 1, 2].map((i) => (top[i] * top[3] + low[i] * low[3] * (1 - top[3])) / a), a] : low;
+  });
+};
+const covers = (a, b) => a.x <= b.x + 1 && a.y <= b.y + 1 && a.x + a.w >= b.x + b.w - 1 && a.y + a.h >= b.y + b.h - 1;
+/** Color the design shows behind a node, or null when it is a picture or gradient. */
+function designUnder(design, d) {
+  for (let i = d.i - 1; i >= 0; i--) {
+    const n = design[i];
+    if (n.kind === "text" || n.kind === "icon" || !(n.fill || n.complexFill || n.raw.hasImage) || !covers(n.box, d.box)) continue;
+    if (!n.fill) return null;
+    if (n.fill[3] >= 1) return n.fill;
+    const below = designUnder(design, n);
+    return below && over(n.fill, below);
+  }
+  return [255, 255, 255, 1];
+}
+/** Drops layers nobody can see because an opaque layer lies on top, such as old versions left under the current one. */
+function dropCovered(all) {
+  const inside = (n, i) => { for (; n; n = all[n.p]) if (n.i === i) return true; return false; };
+  const solid = (n) => { if (!(n.fill?.[3] >= 1) || n.kind === "text" || n.kind === "icon" || n.type === "ELLIPSE" || n.rotated) return false; for (let x = n; x; x = all[x.p]) if ((x.raw.opacity ?? 1) < 1 || (x.raw.blendMode && x !== n)) return false; return !n.raw.blendMode; };
+  const lids = all.filter((n) => n.i > 0 && solid(n)), gone = new Set();
+  // From the last layer back, so a parent goes only when everything in it is covered too.
+  for (const n of [...all].reverse())
+    if (n.i > 0 && n.kids.every((k) => gone.has(k)) && lids.some((l) => l.i > n.i && !inside(l, n.i) && covers(l.box, n.box))) gone.add(n.i);
+  if (!gone.size) return all;
+  const at = new Map(), kept = all.filter((n) => !gone.has(n.i));
+  kept.forEach((n, i) => at.set(n.i, i));
+  for (const n of kept) { n.kids = n.kids.filter((k) => at.has(k)).map((k) => at.get(k)); n.i = at.get(n.i); n.p = n.p < 0 ? -1 : at.get(n.p); }
+  kept.covered = gone.size;
+  return kept;
+}
+
 export function flattenDesign(tree) {
   const out = [];
   const visit = (n, parent, origin, isRoot) => {
+    // The bridge may return an outdated color for a layer that uses a shared style; Figma draws the color of the style.
+    const styled = n.fillStyleColor && n.fill && !n.fills && parseColor(n.fillStyleColor), stale = styled && !sameColor(styled, parseColor(n.fill)) ? `${n.fill} instead of ${n.fillStyleColor}` : null;
+    if (stale) n = { ...n, fill: n.fillStyleColor };
     const x = isRoot ? 0 : origin.x + (n.x || 0), y = isRoot ? 0 : origin.y + (n.y || 0);
     const solids = (n.fills || []).filter((f) => f.visible !== false);
     const single = n.fill && n.type !== "TEXT" ? { color: n.fill, opacity: n.fillOpacity } : solids.length === 1 && solids[0].type === "SOLID" ? solids[0] : null;
-    const paint = single && parseColor(single.color);
-    if (paint) paint[3] = single.opacity ?? 1;
+    const mix = blend(solids), paint = mix || (single && parseColor(single.color));
+    if (paint && !mix) paint[3] = single.opacity ?? 1;
     const d = {
-      i: out.length, p: parent?.i ?? -1, id: n.id, name: n.name, type: n.type, raw: n, kids: [],
+      i: out.length, p: parent?.i ?? -1, id: n.id, name: n.name, type: n.type, raw: n, stale, kids: [],
       box: { x, y, w: n.width || 0, h: n.height || 0 },
       path: parent ? `${parent.path} / ${n.name}` : n.name,
       component: n.componentName || null,
-      fill: paint, complexFill: solids.length > 1 || solids.some((f) => f.type !== "SOLID"),
+      fill: paint, complexFill: (solids.length > 1 && !mix) || solids.some((f) => f.type !== "SOLID"),
       stroke: n.stroke ? parseColor(n.stroke) : null,
       image: !!n.hasImage && !(n.children || []).some((c) => c.type === "TEXT") && !(n.children || []).length,
       icon: !!n.isIcon || /^(VECTOR|BOOLEAN_OPERATION|STAR|POLYGON)$/.test(n.type),
@@ -53,7 +93,13 @@ export function flattenDesign(tree) {
     for (const c of n.children || []) visit(c, d, next, false);
   };
   visit(tree, null, { x: 0, y: 0 }, true);
-  return out;
+  const shown = dropCovered(out);
+  // A fill of the same color as what is behind it has no visible edge, so its size and padding mean nothing.
+  for (const d of shown) if (d.i > 0 && d.kind === "box" && Math.min(d.box.w, d.box.h) > 1 && d.fill && !d.complexFill && !d.stroke && !d.raw.effects?.length) {
+    const behind = designUnder(shown, d);
+    if (behind && sameColor(over(d.fill, behind), behind)) d.visual = false;
+  }
+  return shown;
 }
 
 function prepareDom(dom) {
@@ -88,6 +134,15 @@ export function match(design, dom) {
     }
   pairs.sort((a, b) => a[0] - b[0]);
   for (const [, d, el] of pairs) if (!m.has(d.i) && !used.has(el.i)) put(d, el, "text");
+  // The same text can also appear elsewhere, such as further down a list. A pair that is out of order
+  // with most of the others is not the same item.
+  for (;;) {
+    const all = design.filter((d) => m.get(d.i)?.via === "text").map((d) => { const { el } = m.get(d.i); return { d, el, a: center(d.box).y, b: center(el.textBox || el.box).y }; });
+    const wrong = (x) => all.filter((y) => Math.abs(x.a - y.a) > 8 && Math.abs(x.b - y.b) > 8 && (x.a < y.a) !== (x.b < y.b)).length;
+    const [n, worst] = all.map((x) => [wrong(x), x]).sort((x, y) => y[0] - x[0])[0] || [0];
+    if (all.length < 4 || n <= (all.length - 1) / 2) break;
+    m.delete(worst.d.i); used.delete(worst.el.i);
+  }
   // 2. different text in the same place (sample data), corrected by the drift of the nearest match
   const known = design.filter((d) => d.kind === "text" && m.has(d.i));
   const drift = (d) => {
@@ -115,7 +170,8 @@ export function match(design, dom) {
   const taken = new Set([...m.values()].map((x) => x.el.i));
   known.forEach((d) => taken.delete(m.get(d.i).el.i));
   design.forEach((d) => { if (d.kind === "text" && m.has(d.i)) taken.delete(m.get(d.i).el.i); });
-  for (const d of design) {
+  // Layers that draw something choose first, or an invisible wrapper could take the element that draws them.
+  for (const d of [...design.filter((x) => x.visual), ...design.filter((x) => !x.visual)]) {
     if ((d.kind !== "box" && d.kind !== "shape") || m.has(d.i)) continue;
     const texts = under.get(d.i);
     if (!texts?.length) continue;
@@ -145,8 +201,10 @@ export function match(design, dom) {
     if (under.get(d.i)?.length) continue;
     const p = ancestors(design, d.i).slice(1).find((a) => m.has(a));
     const host = m.get(p).el, from = design[p].box;
+    // Nothing can be placed inside a field, so its icons and buttons are next to it.
+    const scope = /^(input|select|textarea)$/.test(host.tag) && host.p >= 0 ? host.p : host.i;
     for (const el of pool) {
-      if (!ancestors(dom, el.i).includes(host.i) || el.i === host.i) continue;
+      if (!ancestors(dom, el.i).includes(scope) || el.i === host.i) continue;
       if (d.kind === "icon" && !el.media && !el.bgImage) continue;
       if (d.kind === "image" && !el.media && !el.bgImage) continue;
       if (d.kind !== "icon" && d.kind !== "image" && !(el.bg?.[3] > 0 || el.border || el.bgImage || el.shadows || el.media)) continue;
@@ -211,24 +269,28 @@ export function compare(designData, domData, config = {}, meta = {}) {
   const root = design[0], rootEl = m.get(0).el;
   if (Math.abs(root.box.w - rootEl.box.w) > tol)
     notes.push(`The design frame is ${root.box.w}px wide but the measured area is ${rootEl.box.w}px. Set the viewport or --root to match before trusting the measurements.`);
+  if (design.covered) notes.push(`${design.covered} design layer(s) are completely covered by other layers and were left out.`);
   if (design.some((d) => d.raw.childCount && !d.raw.children)) notes.push("The design tree was cut off in some deep branches.");
 
+  const thin = new Set();
   const bgUnder = (i) => { for (let n = dom[i]; n; n = dom[n.p]) if (n.bg?.[3] > 0) return n.bg[3] < 1 && n.p >= 0 ? over(n.bg, bgUnder(n.p)) : n.bg; return [255, 255, 255, 1]; };
   const looksSame = (a, b, base) => sameColor(a, b) || ((a[3] < 1 || b[3] < 1) && sameColor(over(a, base), over(b, base)));
 
   // Box used for spacing. Invisible wrappers count as the content inside them, because the same
   // gap may be built with margin, padding or gap in code.
+  const content = (d) => d.kids.map((i) => design[i]).flatMap((k) => (m.has(k.i) ? [k] : k.kind === "box" && !k.visual ? content(k) : []));
   const dBox = (d) => {
     if (d.kind === "text" || d.visual || d.kind !== "box") return [d.box];
-    const kids = d.kids.map((i) => design[i]).filter((k) => m.has(k.i));
+    const kids = content(d);
     if (!kids.length) return [d.box];
     return [union(kids.map((k) => dBox(k)[0]))];
   };
   const eBox = (d) => {
     const { el } = m.get(d.i);
     if (d.kind === "text") return el.textBox ? [el.textBox, { ...el.box, y: el.textBox.y, h: el.textBox.h }] : [el.box];
+    if (d.kind === "icon") return [iconBox(d, el)];
     if (d.visual || d.kind !== "box") return [el.box];
-    const kids = d.kids.map((i) => design[i]).filter((k) => m.has(k.i));
+    const kids = content(d);
     if (!kids.length) return [el.box];
     return [union(kids.map((k) => eBox(k)[0]))];
   };
@@ -261,28 +323,15 @@ export function compare(designData, domData, config = {}, meta = {}) {
     faded.add(d.i);
     return [want, got];
   };
-  const covers = (a, b) => a.x <= b.x + 1 && a.y <= b.y + 1 && a.x + a.w >= b.x + b.w - 1 && a.y + a.h >= b.y + b.h - 1;
-  /** Color the design shows behind a node, or null when it is a picture or gradient. */
-  const designUnder = (d) => {
-    for (let i = d.i - 1; i >= 0; i--) {
-      const n = design[i];
-      if (n.kind === "text" || n.kind === "icon" || !(n.fill || n.complexFill || n.raw.hasImage) || !covers(n.box, d.box)) continue;
-      if (!n.fill) return null;
-      if (n.fill[3] >= 1) return n.fill;
-      const below = designUnder(n);
-      return below && over(n.fill, below);
-    }
-    return [255, 255, 255, 1];
-  };
   const boxed = new Set([...m].filter(([i]) => design[i].kind !== "text").map(([, x]) => x.el.i));
   /** The design draws nothing here, but the page may paint a background. */
   const extraBackground = (d, el) => {
     if (d.i === 0 || d.raw.hasImage || (d.kind === "text" && boxed.has(el.i))) return;
     // A layer inside may play the part of the background.
     const inner = design.filter((x) => x.i !== d.i && x.kind !== "text" && ancestors(design, x.i).includes(d.i) && Math.abs(x.box.w - el.box.w) <= 8 && Math.abs(x.box.h - el.box.h) <= 8);
-    if (el.bgImage) { if (d.kind !== "text" && !inner.some((x) => x.complexFill || x.raw.hasImage) && designUnder(d)) add(d, el, "Background color", "none", "image or gradient", { severity: "high" }); return; }
+    if (el.bgImage) { if (d.kind !== "text" && !inner.some((x) => x.complexFill || x.raw.hasImage) && designUnder(design, d)) add(d, el, "Background color", "none", "image or gradient", { severity: "high" }); return; }
     if (!(el.bg?.[3] > 0) || inner.some((x) => x.complexFill || x.raw.hasImage || (x.fill && sameColor(x.fill, el.bg)))) return;
-    const want = designUnder(d), got = over(el.bg, el.p >= 0 ? bgUnder(el.p) : [255, 255, 255, 1]);
+    const want = designUnder(design, d), got = over(el.bg, el.p >= 0 ? bgUnder(el.p) : [255, 255, 255, 1]);
     if (want && !sameColor(want, got)) add(d, el, "Background color", "none", toHex(el.bg), { severity: "high" });
   };
   const partOfText = new Set();
@@ -306,7 +355,7 @@ export function compare(designData, domData, config = {}, meta = {}) {
   };
   const best = (values, want) => values.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a));
 
-  let shadowSeen = false;
+  let shadowSeen = false, snapped = false;
   for (const d of design) {
     const hit = m.get(d.i);
     if (!hit) continue;
@@ -327,19 +376,19 @@ export function compare(designData, domData, config = {}, meta = {}) {
       if (r.fontSize && !mixed.fontSize && Math.abs(r.fontSize - f.size) > 0.1) add(d, el, "Font size", px(r.fontSize), px(f.size), { severity: Math.abs(r.fontSize - f.size) > 2 ? "high" : "medium" });
       const lh = typeof r.lineHeight === "number" ? r.lineHeight : /%$/.test(r.lineHeight || "") ? (parseFloat(r.lineHeight) / 100) * r.fontSize : null;
       if (lh && f.lineHeight && Math.abs(lh - f.lineHeight) > 0.6) add(d, el, "Line height", px(lh), px(f.lineHeight), { delta: f.lineHeight - lh });
-      else if (lh && !f.lineHeight && (f.normal || el.textBox)) {
+      else if (lh && !f.lineHeight && f.normal) {
         // "normal" depends on the font. The glyph box and the content box both estimate it.
-        const real = best(f.normal || [el.textBox.h / (el.lines || 1)], lh);
+        const real = best(f.normal, lh);
         if (Math.abs(real - lh) > 1) add(d, el, "Line height", px(lh), `normal (about ${px(real)})`, { delta: real - lh });
       }
       const ls = r.letterSpacing || 0, want = !mixed.letterSpacing && r.fontSize ? spacingOf(ls, r.fontSize) : null;
       if (want && !want.some((v) => Math.abs(v - (f.spacing || 0)) <= 0.02))
         add(d, el, "Letter spacing", want.length > 1 ? `${px(want[0])} or ${px(want[1])} (Figma does not say px or %)` : px(want[0]), px(f.spacing || 0), { severity: "low", delta: want.length > 1 ? undefined : (f.spacing || 0) - want[0] });
-      const ink = r.fill && parseColor(r.fill);
-      if (ink && !r.segments && !r.fills && !f.clipText) {
+      const mix = blend((r.fills || []).filter((x) => x.visible !== false)), ink = mix || (r.fill && parseColor(r.fill));
+      if (ink && !r.segments && (!r.fills || mix) && !f.clipText) {
         // A wrong opacity on the block around the text is already reported there.
         const own = underFaded(d), got = [...f.color.slice(0, 3), f.color[3] * (own ? 1 : el.opacity ?? 1)];
-        ink[3] = (r.fillOpacity ?? 1) * (own ? 1 : opacityOf(d.i));
+        ink[3] = (mix ? mix[3] : r.fillOpacity ?? 1) * (own ? 1 : opacityOf(d.i));
         if (!looksSame(ink, got, bgUnder(el.i))) add(d, el, "Text color", toHex(ink), toHex(got), { severity: "high" });
       }
       else if (!ink && !r.segments && !r.fills) notes.push(`The text color of "${d.path}" could not be read from Figma (it may use several colors), so it was not checked.`);
@@ -357,11 +406,12 @@ export function compare(designData, domData, config = {}, meta = {}) {
     const sized = d.i !== 0 && !d.rotated && (d.visual || d.kind === "icon" || d.kind === "image");
     // A box that hugs its text is as wide as the glyphs; its padding is checked instead.
     const lay = r.layout, hugsText = lay && (lay.mode === "HORIZONTAL" ? lay.primarySizing : lay.counterSizing) === "AUTO" && design.some((x) => x.kind === "text" && ancestors(design, x.i).includes(d.i));
+    const boxOf = d.kind === "icon" ? iconBox(d, el) : el.box;
     if (sized) for (const [k, label] of [["w", "Width"], ["h", "Height"]]) {
       if (k === "w" && hugsText) continue;
-      const delta = el.box[k] - d.box[k];
+      const delta = boxOf[k] - d.box[k];
       // Bridge sizes are rounded to whole pixels.
-      if (Math.abs(delta) > tol + 0.01) add(d, el, label, px(d.box[k]), px(el.box[k]), { delta });
+      if (Math.abs(delta) > tol + 0.01) add(d, el, label, px(d.box[k]), px(boxOf[k]), { delta });
     }
     if (d.kind === "icon") {
       const [paint, got] = fade(d, el, d.fill || d.stroke, el.paint);
@@ -369,8 +419,9 @@ export function compare(designData, domData, config = {}, meta = {}) {
       continue;
     }
     if (d.kind === "image") { fade(d, el); cornerCheck(d, el); continue; }
-    const [fill, bg] = d.visual ? fade(d, el, d.fill, el.bg) : [d.fill, el.bg];
-    if (d.fill) {
+    const [fill, bg] = d.visual || d.fill ? fade(d, el, d.fill, el.bg) : [d.fill, el.bg];
+    if (d.fill && Math.min(d.box.w, d.box.h) <= 1 && d.kids.length) thin.add(d.i);
+    else if (d.fill) {
       const got = bg[3] > 0 ? bg : bgUnder(el.i);
       const under = el.p >= 0 ? bgUnder(el.p) : [255, 255, 255, 1];
       if (!el.bgImage && !looksSame(fill, got, under)) add(d, el, "Background color", toHex(fill), toHex(got), { severity: "high" });
@@ -378,15 +429,16 @@ export function compare(designData, domData, config = {}, meta = {}) {
     } else if (d.complexFill) notes.push(`"${d.path}" uses a gradient or several fills and needs a visual check (${el.sel}).`);
     else extraBackground(d, el);
     if (d.stroke) {
-      const width = r.strokeWeight;
+      const width = typeof r.strokeWeight === "number" ? r.strokeWeight : null; // "mixed" when the sides differ
       const ring = el.shadows?.find((s) => !s.x && !s.y && !s.blur && s.spread);
       const sides = el.border || Array(4).fill(ring ? ring.spread : 0);
       const show = (v) => (new Set(v).size === 1 ? px(v[0]) : `${v.map(px).join(" ")} (top right bottom left)`);
       if (width == null) {
-        // The bridge gives no width when the sides differ.
+        // The bridge gives no width when the sides differ. Browsers draw 1.5px as 1px on a normal screen, see below.
         if (!sides.some(Boolean)) add(d, el, "Border width", "a border", px(0));
         else notes.push(`The border width of "${d.path}" differs per side in Figma and could not be read, so it was not checked (${el.sel}).`);
-      } else if (r.type === "LINE" ? Math.abs(width - Math.max(...sides)) > 0.3 : sides.some((v) => Math.abs(width - v) > 0.3)) add(d, el, "Border width", px(width), show(sides));
+      } else if (r.type === "LINE" ? Math.abs(width - Math.max(...sides)) > 0.3 : sides.some((v) => Math.abs(width - v) > 0.3 && !(width > 1 && v === Math.floor(width)))) add(d, el, "Border width", px(width), show(sides));
+      if (width > 1 && width % 1 && sides.some((v) => v === Math.floor(width))) snapped = true;
       const c = el.border ? el.borderColor : ring?.color;
       if (c && !looksSame(d.stroke, c, bgUnder(el.i))) add(d, el, "Border color", toHex(d.stroke), toHex(c));
     } else if (el.border && !r.strokes && d.visual) add(d, el, "Border width", "no border", px(Math.max(...el.border)));
@@ -408,15 +460,27 @@ export function compare(designData, domData, config = {}, meta = {}) {
     }
     spacing(d, el);
   }
+  if (designData.tree.stylesUnread) notes.push(`${designData.tree.stylesUnread} shared color style(s) could not be read from Figma, so the design color of layers using them may be outdated.`);
+  const stale = new Set(design.map((d) => d.stale).filter(Boolean));
+  if (stale.size) notes.push(`Figma returned an outdated color for layers that use a shared style (${[...stale].join(", ")}). The color of the style was used.`);
+  if (snapped) notes.push("Some borders are a fraction of a pixel wide in the design. The browser rounds them down when measuring, so check the width in the code.");
   if (shadowSeen) notes.push("Shadow opacity was not checked: the Figma bridge does not provide it. Compare the shadows in the screenshots.");
 
+  /** An icon layer may include its padding, which the code puts on a wrapper. Used only if the drawing inside has the right size too. */
+  function iconBox(d, el) {
+    const fits = (b, w, h) => Math.abs(b.w - w) <= tol && Math.abs(b.h - h) <= tol;
+    const holds = (n) => (n.children || []).some((c) => fits(el.box, c.width, c.height) || holds(c));
+    if (fits(el.box, d.box.w, d.box.h) || !holds(d.raw)) return el.box;
+    for (let n = dom[el.p], from = el.i; n && n.kids.length === 1 && n.kids[0] === from && !n.text; from = n.i, n = dom[n.p]) if (fits(n.box, d.box.w, d.box.h)) return n.box;
+    return el.box;
+  }
   function cornerCheck(d, el) {
-    const c = d.raw.cornerRadius;
+    const c = d.type === "ELLIPSE" ? 1e4 : d.raw.cornerRadius;
     const want = typeof c === "object" && c ? [c.tl, c.tr, c.br, c.bl] : Array(4).fill(c || 0);
     if (!d.visual && !c) return;
     const cap = (v, b) => Math.min(v, Math.min(b.w, b.h) / 2);
     const a = want.map((v) => cap(v, d.box)), b = (el.radius || [0, 0, 0, 0]).map((v) => cap(v, el.box));
-    if (a.some((v, i) => Math.abs(v - b[i]) > tol)) add(d, el, "Corner radius", want.map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"), (el.radius || [0, 0, 0, 0]).map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"));
+    if (a.some((v, i) => Math.abs(v - b[i]) > tol)) add(d, el, "Corner radius", d.type === "ELLIPSE" ? "round" : want.map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"), (el.radius || [0, 0, 0, 0]).map(px).join(" ").replace(/^(\S+)( \1){3}$/, "$1"));
   }
 
   function spacing(d, el) {
@@ -502,10 +566,15 @@ export function compare(designData, domData, config = {}, meta = {}) {
     return owner && inside ? {} : { outside: true };
   }
 
+  if (thin.size) notes.push(`${thin.size} thin line(s) made of several layers (${[...new Set([...thin].map((i) => `"${design[i].name}"`))].join(", ")}): Figma sizes are rounded to 1px, so compare thickness and color in the screenshots.`);
+
   // Nodes with no counterpart. Only the outermost one is reported.
   const missing = [];
   for (const d of design) {
-    if (m.has(d.i) || (d.kind === "box" && !d.visual) || missing.some((x) => ancestors(design, d.i).includes(x.i))) continue;
+    if (m.has(d.i) || (d.kind === "box" && !d.visual) || missing.some((x) => ancestors(design, d.i).includes(x.i)) || ancestors(design, d.i).some((i) => thin.has(i))) continue;
+    // A layer with the same color as what is behind it cannot be seen, so nothing is missing.
+    const behind = d.fill && !d.complexFill && !d.stroke && !d.raw.effects?.length && (d.kind === "box" || d.kind === "shape") && designUnder(design, d);
+    if (behind && sameColor(over(d.fill, behind), behind)) continue;
     missing.push(d);
     const strong = d.kind === "text";
     add(d, null, "Missing element", strong ? `Text "${d.text.slice(0, 80)}"` : `${{ icon: "Icon", image: "Image" }[d.kind] || "Block"} "${d.name}" ${d.box.w}×${d.box.h}`, "not found",

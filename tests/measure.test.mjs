@@ -16,7 +16,7 @@ const PAGE = `<!doctype html><style>*{margin:0;box-sizing:border-box}body{width:
 .bar::before{content:"";display:inline-block;width:4px;height:12px;background:green}
 .clear::after{content:"";display:table;clear:both}
 .normal{line-height:normal} a{text-decoration:line-through}</style>
-<div class="card"><p class="clear">Hello</p><p class="normal">Normal</p><a href="#"><span>Struck</span></a><p class="bar">Bar</p></div>`;
+<div class="card"><p class="clear">Hello</p><p class="normal">Normal</p><a href="#"><span>Struck</span></a><p class="bar">Bar</p><input value="Typed" style="display:block;border:0;padding:8px 16px;height:36px;width:200px;font:12px/16px Arial"></div>`;
 
 const skip = spawnSync("agent-browser", ["--version"]).status === 0 ? false : "agent-browser is not installed";
 test("measuring a real page", { skip, timeout: 120000 }, async (t) => {
@@ -42,6 +42,12 @@ test("measuring a real page", { skip, timeout: 120000 }, async (t) => {
     const f = byText("Normal").font;
     assert.equal(f.lineHeight, null);
     assert.ok(f.normal.every((v) => v > 16 && v < 21), String(f.normal));
+  });
+  await t.test("text in a field starts after its padding", () => {
+    const n = byText("Typed");
+    assert.equal(n.textBox.x, n.box.x + 16);
+    assert.equal(n.textBox.y, n.box.y + 10);
+    assert.ok(n.textBox.w > 25 && n.textBox.w < 40, String(n.textBox.w));
   });
   await t.test("decoration set on a parent is seen", () => { assert.equal(byText("Struck").font.decoration, "line-through"); assert.equal(byText("Hello").font.decoration, "none"); });
 });

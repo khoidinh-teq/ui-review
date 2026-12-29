@@ -1,6 +1,6 @@
 {
   "name": "ui-review",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Compares a UI on localhost with its Figma design (up to 1px tolerance), for exactly the frames you provide. Reports only, never changes code.",
   "keywords": ["figma", "ui", "review", "pixel-perfect", "design-system"]
 }
