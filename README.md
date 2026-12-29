@@ -28,9 +28,20 @@ For each review, open the page that contains the frame in Figma Desktop, run Plu
 In Claude Code in a terminal:
 
 ```
-/plugin marketplace add <path to this folder>
+/plugin marketplace add khoidinh-teq/ui-review
 /plugin install ui-review@ui-review-local
 ```
+
+The repository is private, so you need access to it and a GitHub sign-in that git can use on your machine. Start a new Claude Code session after installing.
+
+To update to the latest version, run in a terminal:
+
+```
+claude plugin marketplace update ui-review-local
+claude plugin update ui-review@ui-review-local
+```
+
+To work on the plugin itself, clone the repository and use the path to your clone in `/plugin marketplace add`.
 
 ## Use
 
